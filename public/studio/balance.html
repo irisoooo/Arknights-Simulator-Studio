@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>干员编辑器 · 明日方舟模拟器</title>
+  <link rel="icon" href="/icons/favicon.ico?v=arksim" sizes="16x16 32x32 48x48" />
+  <link rel="stylesheet" href="/fonts/fonts.css" />
+  <link rel="stylesheet" href="/css/theme.css" />
+  <link rel="stylesheet" href="/sandbox/menu.css" />
+  <link rel="stylesheet" href="/sandbox/terminal.css" />
+  <link rel="stylesheet" href="/sandbox/menu-themes.css" />
+  <link rel="stylesheet" href="/sandbox/menu-layout.css" />
+  <link rel="stylesheet" href="/sandbox/interface-text.css" />
+  <script src="/sandbox/js/terminal-navigation.js"></script>
+  <link rel="stylesheet" href="/studio/workspace.css" />
+</head>
+<body class="studio-workspace operator-page">
+  <main class="workspace-content operator-workspace">
+    <form id="balance-form" class="operator-editor" novalidate>
+      <aside class="operator-sidebar">
+        <label>数值页<select id="balance-page" disabled></select></label>
+        <button type="button" id="balance-new" disabled>＋ 新建数值页</button>
+        <div id="balance-page-details" hidden>
+          <label>页名<input id="balance-page-name" maxlength="40" autocomplete="off"></label>
+          <button type="button" id="balance-roster-open"></button>
+        </div>
+        <label>搜索干员<input type="search" id="operator-search" placeholder="姓名或编号"></label>
+        <label>干员<select id="operator" required disabled></select></label>
+        <img id="operator-portrait" alt="" hidden>
+      </aside>
+      <section class="operator-edit">
+        <header class="operator-edit-head">
+          <div><h1 id="operator-name">干员编辑器</h1><p id="operator-role"></p></div>
+          <div class="operator-actions"><button class="workspace-button" type="submit" disabled>保存数值页</button><button type="button" id="balance-copy" disabled>另存为</button><button type="button" id="balance-reset" disabled>恢复原值</button></div>
+        </header>
+        <nav id="balance-tabs" aria-label="干员数据"></nav>
+        <p id="balance-status" role="status">正在载入干员资料…</p>
+        <section id="balance-fields"></section>
+      </section>
+      <dialog id="balance-roster" class="operator-dialog" aria-labelledby="balance-roster-heading">
+        <div class="operator-dialog-head"><h2 id="balance-roster-heading">选择本页干员</h2><span id="balance-roster-count"></span></div>
+        <div class="operator-roster-filters">
+          <input type="search" id="balance-roster-search" aria-label="搜索干员" placeholder="姓名或编号">
+          <label class="operator-check"><input type="checkbox" id="balance-roster-picked">只看已选</label>
+        </div>
+        <div id="balance-roster-list" role="region" aria-label="干员名单"></div>
+        <div class="operator-actions"><button type="button" id="balance-roster-cancel">取消</button><button type="button" class="workspace-button" id="balance-roster-apply">应用名单</button></div>
+      </dialog>
+      <dialog id="balance-copy-dialog" class="operator-dialog" aria-labelledby="balance-copy-heading">
+        <h2 id="balance-copy-heading">另存数值页</h2>
+        <label>新页名<input id="balance-copy-name" maxlength="40" autocomplete="off"></label>
+        <p id="balance-copy-status" role="status"></p>
+        <div class="operator-actions"><button type="button" id="balance-copy-cancel">取消</button><button type="button" class="workspace-button" id="balance-copy-save">另存为</button></div>
+      </dialog>
+    </form>
+  </main>
+  <script type="module" src="/studio/balance.js"></script>
+</body>
+</html>

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>战场模拟 · 明日方舟模拟器</title>
+  <link rel="icon" href="/icons/favicon.ico?v=arksim" sizes="16x16 32x32 48x48" />
+  <link rel="stylesheet" href="/fonts/fonts.css" />
+  <link rel="stylesheet" href="/css/theme.css" />
+  <link rel="stylesheet" href="/sandbox/menu.css" />
+  <link rel="stylesheet" href="/sandbox/terminal.css" />
+  <link rel="stylesheet" href="/sandbox/menu-themes.css" />
+  <link rel="stylesheet" href="/sandbox/menu-layout.css" />
+  <link rel="stylesheet" href="/sandbox/interface-text.css" />
+  <script src="/sandbox/js/terminal-navigation.js"></script>
+  <link rel="stylesheet" href="/studio/workspace.css" />
+</head>
+<body class="studio-workspace">
+  <main class="workspace-content workspace-hub">
+    <section id="workspace-modes">
+      <h1>战场模拟</h1>
+      <h2>游玩</h2>
+      <div class="workspace-modes">
+        <a class="workspace-link workspace-link--main" href="/studio/console.html"><strong>自由沙盒</strong><small>布置战场和敌人，自由部署演练</small><span aria-hidden="true">→</span></a>
+        <a class="workspace-link" href="#operations"><strong>关卡模式</strong><small>游玩剧情关卡或自制关卡</small><span aria-hidden="true">→</span></a>
+      </div>
+      <section class="workspace-tools" id="tools" aria-labelledby="tools-title">
+        <h2 id="tools-title">创作工具</h2>
+        <div class="workspace-tool-grid">
+          <a class="workspace-link" href="/studio/level.html"><strong>关卡编辑器</strong><small>地图、路线和敌人波次</small><span aria-hidden="true">→</span></a>
+          <a class="workspace-link" href="/interlude/index.html" target="_top"><strong>剧情编辑器</strong><small>台词、演出和作战节点</small><span aria-hidden="true">→</span></a>
+          <a class="workspace-link" href="/studio/balance.html"><strong>干员编辑器</strong><small>属性、技能、天赋和模组</small><span aria-hidden="true">→</span></a>
+        </div>
+      </section>
+    </section>
+    <section id="workspace-operations" hidden>
+      <h1>关卡模式</h1>
+      <div class="workspace-operations">
+        <section aria-labelledby="campaign-title">
+          <div class="workspace-story-heading"><h2 id="campaign-title">剧情关卡</h2><div class="workspace-story-controls"><button type="button" data-campaign-level-import>导入关卡</button><button type="button" data-story-import>导入剧情</button></div></div>
+          <div id="campaigns" class="workspace-story-list" aria-live="polite">正在读取剧情关卡…</div>
+        </section>
+        <section aria-labelledby="player-title">
+          <h2 id="player-title">自制</h2>
+          <a class="workspace-link" href="/studio/play.html"><strong>自制关卡</strong><span aria-hidden="true">→</span></a>
+        </section>
+      </div>
+    </section>
+    <section id="story-series" hidden>
+      <div class="workspace-story-heading"><h1 id="series-title"></h1><div class="workspace-story-controls"><button type="button" id="series-reorder" aria-pressed="false">调整顺序</button><button type="button" data-campaign-level-import>导入关卡</button><button type="button" data-story-import>导入剧情</button></div></div>
+      <div id="series-stages" class="workspace-story-list" aria-label="系列关卡"></div>
+      <p id="series-order-status" role="status"></p>
+    </section>
+    <section id="story-stage" hidden>
+      <p id="stage-series" class="workspace-note"></p>
+      <h1 id="stage-title"></h1>
+      <div class="workspace-story-actions"><a id="stage-watch" class="workspace-link workspace-link--main" target="_top"><strong>看剧情</strong></a><div id="stage-battles"></div></div>
+      <div class="workspace-story-controls stage-management">
+        <button type="button" id="stage-replace">更新剧情</button><button type="button" id="stage-remove">移除剧情</button>
+      </div>
+      <p id="stage-status" role="status"></p>
+    </section>
+    <dialog id="story-import-dialog" class="workspace-story-dialog" aria-labelledby="story-import-title">
+      <form id="story-import-form">
+        <h2 id="story-import-title">导入剧情</h2>
+        <label id="story-import-series-field">系列名称<input id="story-import-series" required maxlength="40" list="story-series-names" autocomplete="off"></label>
+        <datalist id="story-series-names"></datalist>
+        <label>剧情文件<input id="story-import-file" type="file" accept=".html,.json" required></label>
+        <p id="story-import-status" role="status"></p>
+        <div><button type="button" id="story-import-cancel">取消</button><button type="submit">导入</button></div>
+      </form>
+    </dialog>
+    <dialog id="campaign-level-dialog" class="workspace-story-dialog" aria-labelledby="campaign-import-title">
+      <form id="campaign-level-form">
+        <h2 id="campaign-import-title">导入关卡</h2>
+        <label>系列名称<input id="campaign-level-series" required maxlength="40" list="story-series-names" autocomplete="off"></label>
+        <label>关卡来源<select id="campaign-level-source"></select></label>
+        <label id="campaign-level-file-field">关卡 JSON<input id="campaign-level-file" type="file" accept=".json" required></label>
+        <p id="campaign-level-status" role="status"></p>
+        <div><button type="button" id="campaign-level-cancel">取消</button><button type="submit">加入系列</button></div>
+      </form>
+    </dialog>
+  </main>
+  <script type="module" src="/studio/workspace.js"></script>
+</body>
+</html>
