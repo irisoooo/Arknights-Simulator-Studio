@@ -1,7 +1,8 @@
 # Arknights-Simulator-Studio
 非官方关卡模拟器
 相较上游项目，新增了干员数值编辑器、剧情编辑器。更改了画面HUD和UI表现，修复了一些特效未显示的问题。仍有大量未知和已知bug待修复中......
-原项目链接：https://github.com/WardTrapXFog/Arknights-Simulator。如何使用也可查看上游项目文档
+原项目链接：https://github.com/WardTrapXFog/Arknights-Simulator。
+（如何使用也可查看上游项目文档。惹啊......本质就是自用的😶‍🌫️plus额度天天都在干这些头大了）
 
 与上海鹰角网络科技有限公司（Hypergryph）、Yostar 及其关联方没有任何关联，也未获得其授权或认可。
 《明日方舟》及其角色、美术、音频、文本等内容的著作权归鹰角网络所有。本项目不主张对这些素材的任何权利，仓库中也不分发官方美术资源。
