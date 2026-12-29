@@ -8,7 +8,8 @@
 - **战斗表现**：沙盒与关卡共用部署、手牌和详情交互。部署时切换侧视机位，场上选中靠边干员时平移。调整干员立足点与地面敌人锚点，按脚底深度排序模型和血条。同步部分落地、起手和命中时机，平滑显示技力变化。
 - **特效接入**：修复了若干特效不显示的问题。
 
-原项目链接：https://github.com/WardTrapXFog/Arknights-Simulator。（也可查看原项目的使用教程）
+原项目链接：https://github.com/WardTrapXFog/Arknights-Simulator
+（也可查看原项目的使用教程）
 
 在 Windows 上运行
 1. 安装 Node.js 22 或以上，保留 npm。下载源码 ZIP 并解压，或克隆仓库。
