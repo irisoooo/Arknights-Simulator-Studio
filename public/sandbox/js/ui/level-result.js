@@ -1,4 +1,4 @@
-import { attachInterlude, storyStageUrl } from '/interlude/bridge.js';
+import { seriesStageUrl } from '../series-stage.js';
 import { scoreTableMarkup } from './scoreboard.js';
 import { esc } from './html.js';
 import { groundPlaneTransform } from '../ground-plane.js';
@@ -61,8 +61,8 @@ export function createLevelResult({ result, run, canvas, getView, preferences, r
         <div class="operation-result__subhead"><h3 id="operation-stats-title">作战数据</h3><button type="button" class="menu__button" data-result="stats-back">返回结算</button></div>
         <div class="operation-result__table">${scoreTableMarkup(report.score.rows)}</div>
       </section></div>`;
-    const story = storyStageUrl(run.storyId);
-    if (story) dialog.querySelector('[data-result="back"]').textContent = '返回剧情关卡';
+    const stage = seriesStageUrl(run.seriesStageId);
+    if (stage) dialog.querySelector('[data-result="back"]').textContent = '返回系列关卡';
     const summary = dialog.querySelector('.operation-result__summary');
     const stats = dialog.querySelector('.operation-result__score');
     const showStats = (open) => {
@@ -84,8 +84,8 @@ export function createLevelResult({ result, run, canvas, getView, preferences, r
       if (action === 'stats') showStats(true);
       else if (action === 'stats-back') showStats(false);
       else if (action === 'retry') { destroy(); onRetry(); }
-      else if (action === 'squad') location.assign(`/studio/play.html?level=${encodeURIComponent(run.levelId)}&squad=1${story ? '&story=' + encodeURIComponent(run.storyId) : ''}`);
-      else if (action === 'back') window.top.location.assign(story || '/studio/play.html');
+      else if (action === 'squad') location.assign(`/studio/play.html?level=${encodeURIComponent(run.levelId)}&squad=1${stage ? '&seriesStage=' + encodeURIComponent(run.seriesStageId) : ''}`);
+      else if (action === 'back') window.top.location.assign(stage || '/studio/play.html');
       else if (action === 'edit') {
         button.disabled = true;
         try {
@@ -105,7 +105,7 @@ export function createLevelResult({ result, run, canvas, getView, preferences, r
         }
       }
     });
-    attachInterlude(dialog, run.levelId, success); document.body.append(dialog); dialog.showModal();
+    document.body.append(dialog); dialog.showModal();
   }
 
   function paint(now) {

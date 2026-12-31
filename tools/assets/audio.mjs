@@ -138,6 +138,15 @@ export function indexAudio(audioData) {
   return { bank, bgm, unitBanks, skillBanks, mixOf, poolOf };
 }
 
+export function skillSoundBank(audio, record, event) {
+  const ids = [record?.skillId, record?.prefabId].filter(id => typeof id === 'string');
+  for (const id of new Set([...ids, ...ids.map(id => id.replace(/\[\d+\]$/, ''))])) {
+    const sounds = audio.skillBanks.get(id)?.get(event);
+    if (sounds?.length) return sounds;
+  }
+  return null;
+}
+
 /** Sort key for ability sub-keys: plain first, then numeric suffixes ascending. */
 function abilityOrder(a, b) {
   const na = a.split('.').length; const nb = b.split('.').length;

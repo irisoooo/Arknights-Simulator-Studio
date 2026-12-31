@@ -1,5 +1,5 @@
 import { setTerminalState, terminalReady } from '../../sandbox/js/terminal-shell.js';
-// 关卡制作器：纯数据编辑与 SVG 轨迹推演。
+// 地形与路线共用关卡数据，二维和三维预览共用时间轴。
 import { data } from '../../js/data.js';
 import { ROWS, COLS } from '../../sandbox/js/battlefield.js';
 import { DEFAULT_BALANCE_NAME, readBalancePages } from '../../sandbox/js/balance-pages.js';
@@ -10,6 +10,7 @@ import { newSpawn, routeOf, invalidateTrajectories, playableUntil } from './leve
 import { LevelTerrainEditor } from './terrain.js';
 import { LevelRoutesEditor, previewRoute } from './routes.js';
 import { LevelTimeline } from './timeline.js';
+import { BoardPreview } from './board-preview.js';
 import { LevelTracer } from './tracer.js';
 import { createWorkspaceLayout, closePanel } from './workspace-layout.js';
 
@@ -18,7 +19,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const notePreview = (value) => value ? value.length > 80 ? `${value.slice(0, 80)}…` : value : '暂无备注';
 const names = Object.fromEntries([...ENEMY_LIBRARY.official, ...ENEMY_LIBRARY.statsOnly].map((e) => [e.key, e]));
 let current = null, terrain = null, routes = null, timeline = null, tracer = null;
-let sidePage = 'tool', libraryPage = 0;
+let sidePage = 'tool', libraryPage = 0, preview = null;
 let mode = 'terrain', cursor = 0, dirty = false, saved = '', error = '', past = [], future = [], transaction = null, disposing = false, leaving = false;
 let speedOf = {}, duration = 60, drawingSpawnId = null;
 let draftEnemy = ENEMY_LIBRARY.official[0]?.key || '', search = '', rank = '', flyOnly = false, rangedOnly = false, showStats = false;
@@ -103,28 +104,49 @@ function previewChange() { invalidateTrajectories(current); duration = playableU
 function applyMode() {
   for (const b of root.querySelectorAll('[data-side-page]')) b.classList.toggle('is-on', b.dataset.sidePage === sidePage);
   root.querySelector('#lv-info').hidden = sidePage !== 'info';
-  for (const b of root.querySelectorAll('[data-mode]')) b.classList.toggle('is-on', b.dataset.mode === mode);
+  for (const b of root.querySelectorAll('[data-mode]')) b.classList.toggle('is-on', b.dataset.mode === mode && sidePage === 'tool');
   for (const section of ['terrain', 'routes', 'spawns']) root.querySelector(`#lv-${section}`).hidden = ({ terrain: 'terrain', routes: 'route', spawns: 'spawn' })[section] !== mode || sidePage !== 'tool';
 }
 function setMode(next) {
   finishEdits(); if (next !== 'terrain') terrain.exit(); if (next !== 'route') routes.deactivate();
   mode = next; sidePage = 'tool'; applyMode(); routes.render(); tracer?.showAt(cursor);
 }
-function filteredEnemies() {
-  return [...ENEMY_LIBRARY.official, ...(showStats ? ENEMY_LIBRARY.statsOnly : [])].filter((e) =>
-    (!search || `${e.name} ${e.short} ${e.key}`.toLowerCase().includes(search.toLowerCase())) && (!rank || rank === e.rank) && (!flyOnly || e.fly) && (!rangedOnly || e.ranged));
+function setPreview(on) {
+  const host = root.querySelector('#lv-preview');
+  const button = root.querySelector('[data-act="preview"]');
+  host.hidden = !on;
+  host.parentElement.classList.toggle('has-preview', on);
+  button.classList.toggle('is-on', on);
+  button.setAttribute('aria-pressed', String(on));
+  if (on && !preview) {
+    preview = new BoardPreview(host, () => current, pos => { if (sidePage === 'tool') terrain.previewTile(pos); }, names);
+    tracer?.showAt(cursor);
+  } else if (!on) { preview?.destroy(); preview = null; }
 }
-function enemyOptions(selected = draftEnemy) {
-  const entries = filteredEnemies(), groups = { NORMAL: '普通', ELITE: '精英', BOSS: '首领' };
+function filteredEnemies(filter = true) {
+  return [...ENEMY_LIBRARY.official, ...(showStats ? ENEMY_LIBRARY.statsOnly : [])].filter((e) =>
+    (!filter || !search || `${e.name} ${e.short} ${e.key}`.toLowerCase().includes(search.toLowerCase().replaceAll('猎犬','猎狗'))) && (!filter || !rank || rank === e.rank) && (!filter || !flyOnly || e.fly) && (!filter || !rangedOnly || e.ranged));
+}
+function enemyOptions(selected = draftEnemy, keepSelected = true) {
+  const entries = filteredEnemies(!keepSelected), groups = { NORMAL: '普通', ELITE: '精英', BOSS: '首领' };
   const included = entries.some((e) => e.key === selected);
-  return (!included && names[selected] ? `<option value="${esc(selected)}" selected>${esc(names[selected].name)}（当前选择）</option>` : '')
+  return (keepSelected && !included && names[selected] ? `<option value="${esc(selected)}" selected>${esc(names[selected].name)}（当前选择）</option>` : '')
     + Object.entries(groups).map(([key, label]) => `<optgroup label="${label}">${entries.filter((e) => e.rank === key).map((e) => `<option value="${esc(e.key)}" title="${esc(e.note)}"${e.key === selected ? ' selected' : ''}>${ENEMY_LIBRARY.statsOnly.includes(e) ? '⚠ ' : ''}${esc(e.name)}${e.fly ? ' · 飞行' : ''}</option>`).join('')}</optgroup>`).join('');
 }
 function renderEnemyPick() {
-  root.querySelector('#lv-enemy-pick').innerHTML = enemyOptions();
+  const pick = root.querySelector('#lv-enemy-pick');
+  pick.innerHTML = enemyOptions(draftEnemy, false);
+  const hits = pick.options.length;
+  if (hits && pick.selectedIndex < 0) pick.selectedIndex = 0;
+  root.querySelector('#lv-enemy-count').textContent = hits ? `匹配 ${hits} 个敌人` : '没有匹配的敌人';
+  root.querySelector('[data-act="enemy-choose"]').disabled = !hits;
+  const replace = root.querySelector('[data-act="enemy-replace"]');
+  replace.hidden = !timeline?.ids.size;
+  replace.disabled = !hits;
+  replace.textContent = `替换选中（${timeline?.ids.size || 0}）`;
   const label = root.querySelector('[data-open-panel="lv-enemy-dialog"]');
-  if (label) label.textContent = `敌人：${names[draftEnemy]?.short || '选择'} ▾`;
-  root.querySelector('#lv-enemy-note').textContent = names[draftEnemy]?.note || '当前筛选没有匹配敌人';
+  if (label) label.textContent = `新增敌人 · ${names[draftEnemy]?.short || '选择'} ▾`;
+  root.querySelector('#lv-enemy-note').textContent = hits ? names[pick.value]?.note || '' : '';
 }
 function addSpawns({ at = cursor, interval = 0, count = 1, enemy = draftEnemy, route = null, pos = null }) {
   if (!Number.isFinite(at) || at < 0 || !Number.isFinite(interval) || interval < 0 || !Number.isInteger(count) || count < 1) throw new Error('出生时间与间隔须非负，数量须为正整数');
@@ -205,7 +227,7 @@ function download(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' })), a = document.createElement('a'); a.href = url; a.download = `${name}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function disposeEditor() {
-  disposing = true; terrain?.destroy(); routes?.destroy(); timeline?.destroy(); tracer?.destroy();
+  disposing = true; preview?.destroy(); preview = null; terrain?.destroy(); routes?.destroy(); timeline?.destroy(); tracer?.destroy();
   terrain = routes = timeline = tracer = null; disposing = false;
 }
 function openLevel(id) {
@@ -265,20 +287,20 @@ function renderEditor() {
   root.className = 'lv-workspace lv-workspace--editor';
   sidePage = 'tool';
   root.innerHTML = `<header class="lv-head"><h1>关卡制作器</h1><span class="lv-sub">${esc(current.name)}.json</span><span class="lv-spacer"></span></header>
-    <div class="lv-toolbar"><button class="lv-btn lv-btn--pri" data-act="save">保存</button><button class="lv-btn" data-act="save-as">另存为</button><button class="lv-btn" data-act="export">导出</button><button class="lv-btn" data-act="play">试玩</button><button class="lv-btn" data-act="undo">撤销</button><button class="lv-btn" data-act="redo">重做</button><span id="lv-dirty" class="lv-dirty"></span><button class="lv-btn lv-enemy-button" data-open-panel="lv-enemy-dialog">选择敌人 ▾</button><span class="lv-spacer"></span><button class="lv-btn" data-mode="terrain">地形</button><button class="lv-btn" data-mode="route">路线</button><button class="lv-btn" data-mode="spawn">出生</button></div>
+    <div class="lv-toolbar"><button class="lv-btn lv-btn--pri" data-act="save">保存</button><button class="lv-btn" data-act="save-as">另存为</button><button class="lv-btn" data-act="export">导出</button><button class="lv-btn" data-act="play">试玩</button><button class="lv-btn" data-side-page="info">关卡信息</button><button class="lv-btn" data-act="undo">撤销</button><button class="lv-btn" data-act="redo">重做</button><span id="lv-dirty" class="lv-dirty"></span><button class="lv-btn lv-enemy-button" data-open-panel="lv-enemy-dialog">选择敌人 ▾</button><span class="lv-spacer"></span><button class="lv-btn" data-act="preview" aria-pressed="false">3D 对照</button><button class="lv-btn" data-mode="terrain">地形</button><button class="lv-btn" data-mode="route">路线</button><button class="lv-btn" data-mode="spawn">出生</button></div>
     <button id="lv-error" class="lv-err lv-editor-error" data-open-panel="lv-error-dialog" hidden></button>
-    <div class="lv-stage"><div class="lv-canvas-wrap"><div id="lv-map-host"></div></div><aside class="lv-side"><nav class="lv-side-tabs"><button class="lv-btn" data-side-page="tool">当前工具</button><button class="lv-btn" data-side-page="info">关卡信息</button></nav>
+    <div class="lv-stage"><div class="lv-canvas-wrap"><div id="lv-map-host"></div><div id="lv-preview" hidden></div></div><aside class="lv-side">
       <section id="lv-info"><h2>关卡信息</h2><div class="lv-field"><label>关卡名</label><input data-level-field="name" maxlength="40" value="${esc(current.name)}" title="关卡名就是磁盘上的文件名，保存时一并重命名"></div><p class="lv-hint" id="lv-name-hint">关卡名同时是文件名（${esc(current.name)}.json），保存时一并重命名。</p><p class="lv-hint">关卡 id：<code id="lv-id-hint">${esc(current.id)}</code>（创建时固定，不随改名改变）</p><div class="lv-field"><label>难度星级</label><input data-level-field="difficulty" type="number" min="0" max="${MAX_DIFFICULTY}" step="1" value="${current.meta.difficulty}"></div><div class="lv-field"><label>部署上限</label><input data-level-field="deployLimit" type="number" min="1" max="13" step="1" value="${current.meta.deployLimit ?? DEFAULT_DEPLOY_LIMIT}"></div><div class="lv-field"><label>目标生命上限</label><input data-level-field="lifeLimit" type="number" min="1" max="999" step="1" value="${current.meta.lifeLimit ?? DEFAULT_LIFE_LIMIT}"></div><div class="lv-field"><label>标签</label><input data-level-field="tags" value="${esc(current.meta.tags.join('，'))}" placeholder="用逗号分隔"></div><div class="lv-field"><label>作者</label><input data-level-field="author" maxlength="40" value="${esc(current.meta.author || '')}" placeholder="署名，会写进关卡 JSON"></div><div class="lv-field"><label>作战音乐</label><select data-level-field="bgm">${musicOptions(current.meta.bgm)}</select></div><div class="lv-field"><label>干员数值页<select data-balance-page></select></label></div><button class="lv-btn" data-open-panel="lv-note-dialog">编辑备注</button><p class="lv-note-preview">${esc(notePreview(current.meta.note))}</p></section>
 
-      <section id="lv-terrain"></section><section id="lv-routes"></section><section id="lv-spawns"></section></aside></div><div class="lv-timeline" id="lv-timeline"></div>      <dialog id="lv-enemy-dialog" class="lv-dialog"><header><h2>敌人库</h2><button class="lv-btn" data-close-panel>完成选择</button></header><div class="lv-dialog-body"><input id="lv-enemy-search" placeholder="搜索敌人名称 / 编号" value="${esc(search)}"><div class="lv-row"><select id="lv-enemy-rank"><option value="">全部等级</option><option value="NORMAL">普通</option><option value="ELITE">精英</option><option value="BOSS">首领</option></select><label><input id="lv-enemy-fly" type="checkbox"${flyOnly ? ' checked' : ''}>飞行</label><label><input id="lv-enemy-ranged" type="checkbox"${rangedOnly ? ' checked' : ''}>远程</label></div><label class="lv-hint"><input id="lv-enemy-stats" type="checkbox"${showStats ? ' checked' : ''}>显示未验证（特性未实现）</label><div class="lv-field"><select id="lv-enemy-pick"></select></div><p id="lv-enemy-note" class="lv-hint"></p></div></dialog><dialog id="lv-note-dialog" class="lv-dialog"><header><h2>关卡备注</h2><button class="lv-btn" data-close-panel>完成</button></header><div class="lv-dialog-body"><textarea data-level-field="note" maxlength="400" rows="8">${esc(current.meta.note)}</textarea></div></dialog><dialog id="lv-saveas-dialog" class="lv-dialog"><header><h2>另存为</h2><button class="lv-btn" data-close-panel>取消</button></header><div class="lv-dialog-body"><div class="lv-field"><label>新关卡名</label><input id="lv-saveas-name" maxlength="40" value="${esc(current.name)} 副本"></div><p class="lv-hint">会以这个名字新建一份关卡文件，原关卡一个字不动；新关卡拿到一个新的 id。</p><p class="lv-hint" id="lv-saveas-status"></p><div class="lv-row"><button class="lv-btn lv-btn--pri" data-act="saveas-confirm">另存为</button></div></div></dialog><dialog id="lv-error-dialog" class="lv-dialog"><header><h2>关卡问题</h2><button class="lv-btn" data-close-panel>关闭</button></header><pre class="lv-dialog-body" id="lv-error-details"></pre></dialog>`;
+      <section id="lv-terrain"></section><section id="lv-routes"></section><section id="lv-spawns"></section></aside></div><div class="lv-timeline" id="lv-timeline"></div>      <dialog id="lv-enemy-dialog" class="lv-dialog"><header><h2>敌人库</h2><button class="lv-btn" data-close-panel>关闭</button></header><div class="lv-dialog-body"><input id="lv-enemy-search" placeholder="搜索敌人名称 / 编号" value="${esc(search)}"><div class="lv-row"><select id="lv-enemy-rank"><option value="">全部等级</option><option value="NORMAL">普通</option><option value="ELITE">精英</option><option value="BOSS">首领</option></select><label><input id="lv-enemy-fly" type="checkbox"${flyOnly ? ' checked' : ''}>飞行</label><label><input id="lv-enemy-ranged" type="checkbox"${rangedOnly ? ' checked' : ''}>远程</label></div><label class="lv-hint"><input id="lv-enemy-stats" type="checkbox"${showStats ? ' checked' : ''}>显示未验证（特性未实现）</label><p id="lv-enemy-count" class="lv-hint"></p><select id="lv-enemy-pick" size="8" aria-label="搜索结果"></select><p id="lv-enemy-note" class="lv-hint"></p><div class="lv-row"><button class="lv-btn lv-btn--pri" data-act="enemy-choose">用于新增出生</button><button class="lv-btn" data-act="enemy-replace">替换选中</button></div></div></dialog><dialog id="lv-note-dialog" class="lv-dialog"><header><h2>关卡备注</h2><button class="lv-btn" data-close-panel>完成</button></header><div class="lv-dialog-body"><textarea data-level-field="note" maxlength="400" rows="8">${esc(current.meta.note)}</textarea></div></dialog><dialog id="lv-saveas-dialog" class="lv-dialog"><header><h2>另存为</h2><button class="lv-btn" data-close-panel>取消</button></header><div class="lv-dialog-body"><div class="lv-field"><label>新关卡名</label><input id="lv-saveas-name" maxlength="40" value="${esc(current.name)} 副本"></div><p class="lv-hint">会以这个名字新建一份关卡文件，原关卡一个字不动；新关卡拿到一个新的 id。</p><p class="lv-hint" id="lv-saveas-status"></p><div class="lv-row"><button class="lv-btn lv-btn--pri" data-act="saveas-confirm">另存为</button></div></div></dialog><dialog id="lv-error-dialog" class="lv-dialog"><header><h2>关卡问题</h2><button class="lv-btn" data-close-panel>关闭</button></header><pre class="lv-dialog-body" id="lv-error-details"></pre></dialog>`;
   timeline = new LevelTimeline(root.querySelector('#lv-timeline'), { enemies: ENEMY_LIBRARY.official, names, speeds: () => speedOf, duration: () => duration,
     change, onError: fail, onBeforeChange: begin, onChange: () => { if (!timeline.drag) commit(); refresh(); },
     onSelect: () => { renderSpawn(); tracer?.highlight(timeline.selected); }, onCursor: (t) => { cursor = t; tracer?.showAt(t); }, onPlace: placeAtTime });
   timeline.setLevel(current);
   terrain = new LevelTerrainEditor(root.querySelector('#lv-map-host'), root.querySelector('#lv-terrain'), {
     level: () => current, begin, commit, change, refresh, preview: previewChange, fail,
-    activate: () => setMode('terrain'),
-    onTile: (pos) => { try { if (mode === 'route') routes.tile(pos); else if (mode === 'spawn') addSpawns({ pos }); } catch (e) { fail(e); } },
+    onMap: () => preview?.refresh(), activate: () => setMode('terrain'),
+    onTile: (pos) => { if (sidePage !== 'tool') return; try { if (mode === 'route') routes.tile(pos); else if (mode === 'spawn') addSpawns({ pos }); } catch (e) { fail(e); } },
     validateStage: (stage) => validateLevel({ ...current, stage, spawns: [] }, ctx()),
     importStage: (stage) => { validateLevel({ ...current, stage }, ctx()); change(() => { current.stage = stage; routes.reset(); }); },
   });
@@ -286,16 +308,36 @@ function renderEditor() {
     activate: () => setMode('route'), visible: () => mode === 'route', enemyOptions, cursor: () => cursor, addSpawns,
     created: (id) => { if (drawingSpawnId) { const s = current.spawns.find((s) => s.id === drawingSpawnId); if (s) { s.route = id; delete s.pos; } drawingSpawnId = null; } },
   });
-  tracer = new LevelTracer(terrain.overlay, { level: () => current, speeds: () => speedOf, names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, v.short])), onSelect: (s) => { timeline.select(s); timeline.render(); setMode('spawn'); }, onCounts: (c) => timeline.setCounts(c) });
+  tracer = new LevelTracer(terrain.overlay, { onPreview: (walkers, warnings) => preview?.show(walkers, warnings), level: () => current, speeds: () => speedOf, names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, v.short])), onSelect: (s) => { timeline.select(s); timeline.render(); setMode('spawn'); }, onCounts: (c) => timeline.setCounts(c) });
   renderEnemyPick(); root.querySelector('#lv-enemy-rank').value = rank; applyMode(); refresh();
+  if (innerWidth >= 1500) setPreview(true);
   root.onclick = (e) => {
     if (e.target.closest('[data-close-panel]')) { closePanel(e.target); return; }
     const opener = e.target.closest('[data-open-panel]');
-    if (opener) { root.querySelector(`#${opener.dataset.openPanel}`).showModal(); return; }
+    if (opener) {
+      const dlg = root.querySelector(`#${opener.dataset.openPanel}`);
+      if (dlg.id === 'lv-enemy-dialog') renderEnemyPick();
+      dlg.showModal();
+      if (dlg.id === 'lv-enemy-dialog') dlg.querySelector('input').select();
+      return;
+    }
     const tab = e.target.closest('[data-side-page]');
-    if (tab) { finishEdits(); sidePage = tab.dataset.sidePage; applyMode(); return; }
+    if (tab) { finishEdits(); terrain.exit(); routes.deactivate(); sidePage = sidePage === 'info' ? 'tool' : 'info'; applyMode(); return; }
     const b = e.target.closest('[data-act],[data-mode]'); if (!b) return;
     try {
+      if (b.dataset.act === 'preview') { setPreview(!preview); return; }
+      if (b.dataset.act === 'enemy-choose' || b.dataset.act === 'enemy-replace') {
+        draftEnemy = root.querySelector('#lv-enemy-pick').value;
+        if (!LIBRARY_KEYS.has(draftEnemy)) return;
+        if (b.dataset.act === 'enemy-replace') change(() => {
+          for (const spawn of timeline.selection) spawn.enemy = draftEnemy;
+        });
+        closePanel(b);
+        renderEnemyPick();
+        if (mode !== 'route') setMode('spawn');
+        routes.render(); renderSpawn();
+        return;
+      }
       if (b.dataset.mode) { drawingSpawnId = null; setMode(b.dataset.mode); return; }
       if (b.dataset.act === 'back') { finishEdits(); if (dirty && !confirm('有未保存的改动，仍要返回列表吗？')) return; disposeEditor(); current = null; dirty = false; error = ''; renderList(); }
       else if (b.dataset.act === 'save') save().catch(fail);
@@ -314,8 +356,16 @@ function renderEditor() {
       else if (b.dataset.act === 'spawn-delete') change(() => timeline.remove());
     } catch (err) { fail(err); }
   };
+  const chooser = root.querySelector('#lv-enemy-dialog');
+  const pick = chooser.querySelector('#lv-enemy-pick');
+  pick.ondblclick = () => chooser.querySelector('[data-act="enemy-choose"]').click();
+  chooser.onkeydown = e => {
+    if (e.key === 'Enter' && (e.target === pick || e.target.id === 'lv-enemy-search')) {
+      e.preventDefault(); chooser.querySelector('[data-act="enemy-choose"]').click();
+    }
+  };
   root.oninput = (e) => {
-    if (e.target.id !== 'lv-enemy-search') return; search = e.target.value; renderEnemyPick();
+    if (e.target.id !== 'lv-enemy-search') return; search = e.target.value.trim(); renderEnemyPick();
   };
   root.onchange = (e) => {
     const el = e.target;
@@ -324,7 +374,7 @@ function renderEditor() {
       else if (el.id === 'lv-enemy-fly') flyOnly = el.checked;
       else if (el.id === 'lv-enemy-ranged') rangedOnly = el.checked;
       else if (el.id === 'lv-enemy-stats') showStats = el.checked;
-      else if (el.id === 'lv-enemy-pick') { draftEnemy = el.value; renderEnemyPick(); return; }
+      else if (el.id === 'lv-enemy-pick') { root.querySelector('#lv-enemy-note').textContent = names[el.value]?.note || ''; return; }
       else if (el.matches('[data-balance-page]')) {
         const value = el.value;
         if (value === 'bound') return;

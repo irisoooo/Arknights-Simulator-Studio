@@ -2,7 +2,7 @@ import { Grid } from '/sim/grid.js';
 import { ROWS, COLS } from '/sim/constants.js';
 import { DEFAULT_DEPLOY_LIMIT, DEFAULT_LIFE_LIMIT } from '/shared/level.js';
 
-const ordinaryTiles = new Set(['tile_forbidden', 'tile_road', 'tile_floor', 'tile_wall', 'tile_fence_bound', 'tile_start', 'tile_end']);
+const ordinaryTiles = new Set(['tile_forbidden', 'tile_road', 'tile_floor', 'tile_wall', 'tile_fence_bound', 'tile_start', 'tile_flystart', 'tile_end']);
 function limit(value, fallback, max, name) {
   if (value === undefined || value === null) return fallback;
   if (!Number.isInteger(value) || value < 1 || value > max) throw Error(`${name}应为 1–${max} 的整数`);

@@ -186,9 +186,7 @@ html:has(body.lv), body.studio.lv { width: 100%; height: 100%; min-height: 0; ov
 #lv-map-host { box-sizing: border-box; min-width: 0; max-width: none; margin: 0; padding: 8px; width: min(100cqw, calc((100cqh - 16px) * 21 / 19 + 16px)); }
 .lv-map { width: 100%; }
 .lv-side { display: flex; flex-direction: column; width: auto; min-width: 0; min-height: 0; max-height: none; padding: 0; gap: 8px; overflow: visible; }
-.lv-side-tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; flex: none; }
-.lv-side-tabs .lv-btn { padding: 5px 4px; font-size: 12px; }
-.lv-side > section { border: 1px solid #353c42; border-radius: 7px; background: #151b20; padding: 9px; margin: 0; min-height: 0; line-height: 1.4; }
+.lv-side > section { border: 1px solid #353c42; border-radius: 7px; background: #151b20; padding: 9px; margin: 0; min-height: 0; overflow-y: auto; line-height: 1.4; }
 .lv-side h2 { margin-bottom: 6px; line-height: 1.4; }
 .lv-side .lv-row { margin-top: 5px; gap: 4px; }
 .lv-side .lv-btn { padding: 4px 7px; font-size: 12px; line-height: 1.35; }
@@ -238,9 +236,24 @@ pre.lv-dialog-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .lv-dialog { overflow: hidden; }
 
-.lv-side-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 .lv-art-panel { margin: 8px 0; }
 .lv-art-panel summary { cursor: pointer; color: #d5d7db; }
 .lv-art-brush i { display: block; height: 24px; margin: 0 3px 3px; background-color: #141b20; background-repeat: no-repeat; border-radius: 2px; }
+.lv-art-brush i[style*="background-image"] { filter: brightness(1.2); }
 .lv-tile.lv-tile--art { color: #fff; text-shadow: 0 1px 3px #000, 0 0 3px #000; background-repeat: no-repeat; }
+
+.lv-map .terr--F, .lv-brush.terr--F { background: #512330; border: 1px dashed #ff7564; color: #ffb6a6; }
+.lv-route-warning { fill: none; stroke: #ff382c; stroke-width: .095; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.lv-stage .lv-canvas-wrap.has-preview { grid-template-columns: 42% 58%; grid-template-rows: 100%; }
+.has-preview #lv-map-host { width: min(42cqw, calc((100cqh - 16px) * 21 / 19 + 16px)); }
+#lv-preview { position: relative; width: 100%; height: 100%; min-width: 0; overflow: hidden; border-left: 1px solid #384149; }
+.lv-scene, .lv-scene-overlay { position: absolute; inset: 0; }
+.lv-scene-overlay, .lv-scene-label { pointer-events: none; z-index: 3; }
+.lv-scene-label { position: absolute; left: 10px; top: 10px; padding: 4px 8px; color: #f0cf93; background: #101317d9; font-size: 12px; }
+.lv-scene-lighting { position: absolute; top: 8px; right: 10px; z-index: 4; font-size: 12px; }
+.lv-dialog #lv-enemy-pick { width: 100%; height: 210px; background: #171d23; color: #e8e9e9; }
+#lv-enemy-pick option { padding: 5px 8px; }
+.lv-art-options .lv-art-brush i { height: 36px; }
+.lv-toolbar { overflow-x: auto; }
+.lv-toolbar .lv-btn { flex: none; }

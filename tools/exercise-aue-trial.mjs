@@ -161,6 +161,59 @@ if(process.argv.includes('--combat-roster') || process.argv.includes('--skills')
   console.log(JSON.stringify({scenario:'roster-combat',total:results.length,ok:results.filter(r=>r.ok).length,failures:results.filter(r=>!r.ok)}));
 }
 if(process.argv.includes('--contracts')){
+  const { createUnitModels } = await import('../public/sandbox/js/panel-models.js');
+  const { routeWarnings } = await import('../public/level/js/route-warning.js');
+  const { buildBoard } = await import('../public/js/render/board3d/layout.js');
+  const air = { ...stage, rows:stage.rows.map(line=>line.replace('S','F')),
+    routes:[{...stage.routes[0], motion:'FLY'}] };
+  const airLevel = { ...document, stage:air, spawns:[{at:4, enemy:'enemy_1005_yokai',route:'r'}] };
+  assert.ok(buildBoard(stage).gates.some(g=>g.kind==='start'));
+  const airGates = buildBoard(air).gates;
+  assert.ok(airGates.some(g=>g.kind==='fly' && g.z===0));
+  assert.ok(!airGates.some(g=>g.kind==='start'));
+  assert.equal(routeWarnings(airLevel, 0).length,0);
+  assert.equal(routeWarnings(airLevel, 3)[0]?.flying,true);
+  assert.equal(routeWarnings(airLevel, 5).length,0);
+  const flight = await prepareBattle(airLevel,ds,runtime,{mode:'level'});
+  for(let i=0;i<150;i++)flight.step();
+  assert.ok(flight.enemies[0]?.x<10);
+  flight.close();
+  console.log('飞行红门、路线预警和行进：通过');
+  for(const mode of ['sandbox','level']){
+    const id='chess_char_6_06_a';
+    const sim=await prepareBattle({...document,squad:[id],skillSelections:{[id]:2},
+      spawns:[{time:30,enemyKey:'enemy_1007_slime',routeIndex:0}]},ds,runtime,{mode});
+    sim.players[0].dp=99;
+    const u=mode==='level'?sim.hand.deploy(id,9,6,'RIGHT').unit:
+      sim._createAllyFromInput(sim.players[0],{chessId:id,skillIndex:2,row:9,col:6,dir:'RIGHT'});
+    if(mode==='sandbox')assert.ok(sim._deploy(u));
+    const panel=createUnitModels({state:{ui:{rangeMode:'attack',skillIndex:0}},units:()=>data.chess,
+      charIdOf:unit=>unit.def.charId,selectedUnit:()=>u}).unitVM();
+    assert.equal(panel.skillInfo.skillId,panel.skill.skillId);
+    assert.equal(panel.skill.index,2);
+    const enemy=sim.spawnEnemy('enemy_1000_gopro_2',{pos:[9,6.2],mods:{hpMul:300,atkMul:.1,speedMul:0}});
+    const events=[];
+    function run(n){for(let i=0;i<n;i++){sim.step();events.push(...sim.drainEvents());}}
+    const attacks=()=>events.filter(e=>e[0]==='atk'&&e[1]===enemy.id).length;
+    run(3);
+    assert.ok(enemy.u.blockedBy>=0 && attacks()>0);
+    const count=attacks();
+    enemy.b.applyStatus(enemy,'tremble',{duration:5,source:u});
+    run(120);assert.equal(attacks(),count);
+    run(55);assert.ok(attacks()>count);
+    const old=enemy.x;
+    enemy.b.applyStatus(enemy,'fear',{duration:3,source:u});run(55);
+    assert.ok(enemy.u.blockedBy<0 && Math.abs(enemy.x-old)>.05);
+    run(48);const stopped=enemy.x;run(50);
+    assert.equal(enemy.x,stopped);assert.ok(enemy.alive);
+    assert.deepEqual(enemy.route.legs,[]);
+    for(const name of ['fear','tremble'])assert.deepEqual(events.filter(e=>e[0]==='status'&&e[1]===enemy.id&&e[2]===name).map(e=>e[3]),[1,0]);
+    const caster=sim.spawnEnemy('enemy_1209_sfden',{pos:[9,9],mods:{hpMul:300,atkMul:0}});
+    run(180);
+    assert.ok(events.some(e=>e[0]==='cast' && e[1]===caster.id && e[2]===0));
+    sim.close();
+    console.log(mode+' 上场技能、战栗禁攻、恐惧移动与敌方施法：通过');
+  }
   const rows=Array.from({length:19},(_,r)=>r>=8 && r<=11?'##'+'r'.repeat(9)+'#'.repeat(10):'#'.repeat(21));
   const wide={...stage,rows,rect:{r0:8,r1:11,c0:2,c1:10}};
   const ids=Object.keys(library.operators).slice(0,13);

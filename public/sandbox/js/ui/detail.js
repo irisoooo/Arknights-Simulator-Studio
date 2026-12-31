@@ -102,6 +102,14 @@ function detailTabBody(u, tab, talents, skillInfo, traitDesc) {
  *   skill:{name,skillId,sp,cost,ready,active,left,dur,frac}|null, alt?:string,
  *   talents?:Array<{index,name,desc}>, skillInfo?:{name,desc}|null}} u
  */
+export function paintSkillCharge(panel, skill, displaySp) {
+  const charge = panel.querySelector('[data-k="charge"]');
+  if (!charge) return;
+  const cost = skill?.spCost;
+  charge.hidden = !skill || skill.active || skill.ready || !(cost > 0);
+  if (!charge.hidden) charge.style.transform = `scaleX(${clamp01((displaySp ?? skill.sp) / cost)})`;
+}
+
 export function renderDetail(refs, u) {
   if (!u) {
     if (refs._detailUid != null) {
@@ -213,19 +221,14 @@ export function renderDetail(refs, u) {
   const blockEl = q('block'); if (blockEl) blockEl.textContent = Math.round(u.block ?? 0);
 
   const btn = refs.selectionActions.querySelector('.dt__skill');
-  const charge = q('charge');
   const dur = q('dur');
   const sp = q('sp');
   const sk = u.skill;
   if (!sk) {
-    if (charge) charge.style.height = '0';
     if (dur) dur.style.display = 'none';
     if (sp) sp.textContent = '—';
     btn?.classList.remove('is-ready');
   } else if (btn) {
-    // 任意一层已经可用时撤掉蒙版；继续积累后续层数不覆盖技能图标。
-    charge.style.height = sk.active || sk.ready ? '0' : `${clamp01(sk.frac) * 100}%`;
-    charge.hidden = !!sk.active || !!sk.ready;
     btn.classList.toggle('is-ready', !!sk.ready && !sk.active);
     if (sk.active && sk.dur > 0 && Number.isFinite(sk.dur)) {
       dur.style.display = 'block';

@@ -1,3 +1,4 @@
+import { drawRouteWarnings, routeWarnings } from '../../level/js/route-warning.js';
 import { COLS } from './battlefield.js';
 import { absoluteRangeKeys } from '/sim/targeting.js';
 import { session } from './session.js';
@@ -6,7 +7,7 @@ import { session } from './session.js';
 //
 // 不持有引擎实例：时间、单位、弹道、费用都经会话门面取，事件也由调用方从门面取来喂进 ingest。
 // 所以换引擎时这个文件不用改。
-export function createBattleFeedback({ view, canvas }) {
+export function createBattleFeedback({ view, canvas, level }) {
   const layer = document.createElement('canvas');
   layer.className = 'battle-feedback';
   canvas.parentElement.append(layer);
@@ -74,6 +75,7 @@ export function createBattleFeedback({ view, canvas }) {
       layer.width = Math.round(w * dpr); layer.height = Math.round(h * dpr);
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+    if (level) drawRouteWarnings(ctx, routeWarnings(level, at), point);
     drawnEdges.clear();
     const activeCount = allies.filter((u) => u.alive && u.deployed && u.skill?.active && u.skill.kind !== 'passive').length;
     rangeOpacity = 1 / Math.sqrt(Math.max(1, activeCount));

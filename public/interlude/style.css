@@ -29,7 +29,6 @@ aside{background:var(--panel);display:flex;flex-direction:column}
 .stage img.left,.stage img.right{transform:translateX(var(--offset,0%));transition:transform .42s ease,filter .3s ease,opacity .22s ease}
 .stage img.quiet{filter:brightness(.6)}
 .stage img.missing{opacity:0}
-.stage .battle-caption{position:relative}
 .portrait-edit{min-width:0;border:1px solid var(--line);margin:6px 0;padding:8px 10px;display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
 .portrait-edit legend{color:var(--dim);font-size:14px;padding:0 4px}
 .portrait-edit label:has(input[type="range"]){position:relative}
@@ -63,3 +62,11 @@ h3{margin:0}p,#count{color:var(--dim);font-size:13px;margin:10px 0}
 #assets button:hover:not(:disabled) { color: var(--accent); background: #0002; }
 #reader-entry section{width:min(90%,720px);margin:10vh auto}
 #reader-entry section button{margin-right:8px}
+
+#reader-stories:not([hidden]){display:grid;justify-items:start;gap:.75rem;margin-bottom:1rem}
+
+#publish-dialog{color:inherit;background:#181b20;border:1px solid #545961;padding:1.25rem;width:min(400px,90vw)}
+#publish-dialog::backdrop{background:#0008}
+#publish-form h2{margin:0 0 1rem;font-size:1.15rem}
+#publish-form label{display:grid;gap:.5rem}
+#publish-form nav{justify-content:flex-end}

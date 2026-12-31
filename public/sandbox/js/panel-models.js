@@ -32,8 +32,12 @@ function unitVM() {
   const base = u.def.raw || rec || u.def;
   const raw = u.kind === 'token' ? { ...base, ...base.variants?.[u.ownerUnit?.defId] } : base;
   const talents = visibleTalents(raw);
-  const skIndex = Number(sk?.def?.index) || 0;
-  const skRec = u.kind === 'token' ? u.def.skill : raw.skills?.[skIndex] || rec?.skills?.[skIndex] || raw.skill;
+  // The engine skill has an id but may omit the roster slot. Use this deployment's loadout.
+  const activeId = sk?.def?.id || sk?.def?.skillId || sk?.id;
+  const skills = raw.skills || rec?.skills || [];
+  const match = activeId ? skills.findIndex(s => (s?.skillId || s?.id) === activeId) : -1;
+  const skIndex = match >= 0 ? match : sk?.def?.index ?? u.def.loadout?.skillIndex ?? u.def.skill?.index ?? 0;
+  const skRec = u.kind === 'token' ? u.def.skill : skills[skIndex] || u.def.skill || raw.skill;
   const mk = u.mem.customMakoto || null;
   // 特性文案：simdata 归一化后 `def.trait` **是字符串**（server/sim/simdata.js:207 把 rec.trait.desc 拍平了），
   // 只有原始 chess.json 里的 rec.trait 才是 {desc, descRaw} 对象。两种形态都要认，
@@ -58,8 +62,8 @@ function unitVM() {
     rangeMode: state.ui.rangeMode,
     skillInfo: skillInfoOf(skRec),
     skill: sk && !sk.noSkill ? {
-      name: String(sk.name || sk.def?.name || '技能'),
-      skillId: String(sk.def?.id || sk.def?.skillId || sk.def?.iconId || ''),
+      name: String(skRec?.name || sk.name || sk.def?.name || '技能'),
+      skillId: String(activeId || sk.def?.iconId || skRec?.skillId || ''),
       index: skIndex,
       sp: sk.sp,
       cost,

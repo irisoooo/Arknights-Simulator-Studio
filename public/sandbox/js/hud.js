@@ -4,7 +4,7 @@ import { icon } from './ui/icons.js';
 export { esc } from './ui/html.js';
 export { mount } from './ui/shell.js';
 export { renderHand } from './ui/hand.js';
-export { renderDetail, setDetailTab } from './ui/detail.js';
+export { renderDetail, setDetailTab, paintSkillCharge } from './ui/detail.js';
 export { renderDrawer } from './ui/toolbox.js';
 export { setPicker, renderPicker } from './ui/picker.js';
 

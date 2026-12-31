@@ -97,7 +97,8 @@ export class LevelRoutesEditor {
     if (!this.editing) return;
     try {
       if (this.pending) {
-        const motion = this.host.querySelector('[data-route-motion]')?.value || 'WALK';
+        const motion = this.level.stage.rows[pos[0]][pos[1]] === 'F' ? 'FLY'
+          : this.host.querySelector('[data-route-motion]')?.value || 'WALK';
         const g = this.getGrid();
         if (!(motion === 'FLY' ? g.flyPassable(...pos) : g.groundPassable(...pos))) throw new Error('起点必须在当前范围内的可通行格');
         this.api.change(() => {

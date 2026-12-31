@@ -109,6 +109,8 @@ const POOL_DECODE_MAX_MS = 2500; // [ASSUMED] Older undecoded attacks are obsole
 const LEAK_SFX_GAP_MS = 1500;
 const BUFFER_CACHE = 180;
 /** Decoded-PCM budget of the buffer cache beside its entry count: a voice line decodes to 0.4–1.3 MB (see _buffer). */
+const BATTLE_WARM_WORKERS = 4;
+const BATTLE_WARM_LIMIT = 80;
 const BUFFER_BYTES = 64 * 1024 * 1024;
 const XFADE_S = 1;
 const FADE_S = 0.8;
@@ -616,6 +618,8 @@ export class AudioManager {
     // unit death sounds (DIE_VOICES): their own voices so a knock-out is never dropped behind attack / hit sounds
     this.dieLimiter = new SfxLimiter({ maxVoices: DIE_VOICES, maxPerUrl: DIE_VOICES, urlGapMs: 0 });
     this.dieVoices = [];       // the death sounds holding a voice, oldest first: { url, src, gain, over, release }
+    this.battleWarm = new Set();
+    this.battleWarmActive = 0;
     this.landWarm = false;     // the field view asked for the landing sounds ahead while they could not be fetched (warmLandings)
     this.voiceGate = new VoiceGate();
     this.voiceNode = null;    // { src, gain, url, token } of the line on air
@@ -703,6 +707,7 @@ export class AudioManager {
       this._applyVolumes();
       this._primeOutput();
       if (this.landWarm) this.warmLandings();
+      this._drainBattleWarm();
       if (this.ctx.state === 'running') this._dropUnlock();
       else {
         const p = this.ctx.resume?.();
@@ -777,6 +782,7 @@ export class AudioManager {
     // the music became audible again: download and start the track the screen wants now (none was fetched meanwhile)
     if (wasSilent && !this.bgmSilent && this.ctx && this.wantBgm) { const k = this.wantBgm; this.wantBgm = null; this.playBgm(k); }
     if (this.landWarm && this.ctx && !this.volumes.muted && this.volumes.sfx > 0) this.warmLandings();
+    this._drainBattleWarm();
   }
 
   /** Is the music silent — muted, or the BGM volume at 0? Then no BGM is downloaded (playBgm). */
@@ -865,9 +871,9 @@ export class AudioManager {
     })();
     this.buffers.set(url, p);
     p.then((buf) => {
-      if (!buf) return;
+      if (this.buffers.get(url) !== p) return;
       try {
-        this.bufBytes.set(url, (buf.length || 0) * (buf.numberOfChannels || 1) * 4);
+        this.bufBytes.set(url, buf ? (buf.length || 0) * (buf.numberOfChannels || 1) * 4 : 0);
         this._trimBuffers();
       } catch { /* ignore */ }
     }, () => {});
@@ -885,6 +891,7 @@ export class AudioManager {
     if (this.buffers.size <= BUFFER_CACHE && bytes <= BUFFER_BYTES) return;
     for (const url of [...this.buffers.keys()]) {
       if (this.buffers.size <= BUFFER_CACHE && bytes <= BUFFER_BYTES) break;
+      if (!this.bufBytes.has(url)) continue;
       // never evict the playing BGM (a voice keeps its own reference to its buffer)
       if (this.bgm && url === this.bgm.loopUrl) continue;
       bytes -= this.bufBytes.get(url) || 0;
@@ -897,6 +904,54 @@ export class AudioManager {
   preload(urls) {
     if (!this.ctx) return;
     for (const u of Array.isArray(urls) ? urls : []) this._buffer(u);
+  }
+
+  /** Warm the equipped skill and deployment cues with the same bank as live events. */
+  warmBattleSounds(units, urgent = false) {
+    const manifest = this.getManifest();
+    if (!manifest?.audio) return;
+    const pending = [];
+    for (const info of units) {
+      const def = info.spine || info.defId;
+      const bank = manifest.audio.sfx?.units?.[def];
+      const i = info.skillIndex;
+      const cues = [deploySfxUrl(manifest, { ...info, def }), bank?.attack, bank?.hit,
+        bank?.skills?.[i] ?? bank?.skill, bank?.attacks?.[i], bank?.hits?.[i],
+        bank?.skillEnds?.[i], bank?.skillLoops?.[i], bank?.die];
+      if (urgent && this.volumes.voice > 0 && unitSoundClass(info) === 'char') {
+        const char = info.voice || def;
+        for (const slot of ['start', 'place']) {
+          const lang = this._voiceLangOf(char);
+          const tree = VOICE_TREES[lang];
+          cues.push(...[manifest.audio.voice?.[char]?.[slot], manifest.audio[tree]?.[char]?.[slot]].flat());
+        }
+      }
+      for (const url of new Set(cues)) {
+        if (typeof url !== 'string') continue;
+        if (urgent && this.ctx && !this.volumes.muted && (this.volumes.sfx > 0 || this.volumes.voice > 0)) {
+          this.battleWarm.delete(url);
+          pending.push(this._buffer(url));
+        } else if (!this.buffers.has(url) && this.battleWarm.size < BATTLE_WARM_LIMIT) {
+          this.battleWarm.add(url);
+        }
+      }
+    }
+    this._drainBattleWarm();
+    if (urgent) return Promise.all(pending);
+  }
+
+  _drainBattleWarm() {
+    if (!this.ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
+    while (this.battleWarmActive < BATTLE_WARM_WORKERS && this.battleWarm.size) {
+      const url = this.battleWarm.values().next().value;
+      this.battleWarm.delete(url);
+      if (this.buffers.has(url)) continue;
+      this.battleWarmActive++;
+      this._buffer(url).finally(() => {
+        this.battleWarmActive--;
+        this._drainBattleWarm();
+      });
+    }
   }
 
   // ---- BGM ------------------------------------------------------------------------------------------------
@@ -1254,7 +1309,7 @@ export class AudioManager {
   /**
    * Per-unit sound (attack/hit/skill/die/born), throttled.
    * @param {string} defId charId/tokenId/enemyId (or chess id — mapped via its spine/char id by the caller)
-   * @param {'attack'|'hit'|'skill'|'die'|'born'} kind
+   * @param {'attack'|'hit'|'skill'|'skillEnd'|'die'|'born'} kind
    * @param {number|string} unitId battle unit id (cooldown key)
    * @param {number} [skillIndex] the unit's equipped skill slot (0-based)
    * @param {boolean} [skillActive] whether that skill runs right now (`attacks` / `hits` need it, see header)
@@ -1265,7 +1320,8 @@ export class AudioManager {
       const pick = () => {
         const u = this.getManifest()?.audio?.sfx?.units?.[defId];
         // DESIGN §16: the equipped skill's own ON_SKILL_START sound (`skills[index]`) when the manifest has it
-        const own = kind === 'skill' && Number.isInteger(skillIndex) && u?.skills ? u.skills[skillIndex] : null;
+        const own = kind === 'skill' ? u?.skills?.[skillIndex] : kind === 'skillEnd' ? u?.skillEnds?.[skillIndex] : null;
+        if (kind === 'skill' && u?.skills && Number.isInteger(skillIndex)) return { u, url: own };
         // the running skill's own swing / impact (header); only while it runs — otherwise 能天使 S2's file would ring
         // on every normal attack of hers (exactly what normalAttackSfx keeps out). 赤刃明霄陈 S3: `attacks[2]` = the S3
         // swing, `hits[2]` = the S3 slash's impact.
@@ -1497,7 +1553,8 @@ export class AudioManager {
   // ---- battle events ------------------------------------------------------------------------------------------
 
   /** Reset the unit map for a new field (m.field.units = UnitInfo[]). */
-  setFieldUnits(units) {
+  setFieldUnits(units, reserves = []) {
+    this.battleWarm.clear();
     this.stopPoolSounds();
     this.stopBondCue();
     this._stopAllSkillAmbients();
@@ -1510,7 +1567,9 @@ export class AudioManager {
     // a new field is a new battle: the first operator deployed says 行动出发 again and no cooldown carries over
     this.startVoiceDone = false;
     try { this.voiceGate.reset(); this._stopVoice(); } catch { /* ignore */ }
-    for (const u of Array.isArray(units) ? units : []) this._track(u);
+    const deployed = Array.isArray(units) ? units : [];
+    for (const u of deployed) this._track(u);
+    this.warmBattleSounds([...deployed, ...reserves]);
   }
 
   _track(u) {
@@ -1814,13 +1873,22 @@ export class AudioManager {
    * @param {any[]} ev
    */
   handleBattleEvents(ev) {
-    if (!this.ctx || !Array.isArray(ev)) return;
+    if (!Array.isArray(ev)) return;
     try {
+      const fresh = new Set();
+      for (const e of ev) if (e?.[0] === 'spawn' && e[1]?.id != null && !this.units.has(e[1].id)) {
+        this._track(e[1]);
+        fresh.add(e[1].id);
+      }
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       for (const e of ev) {
         if (!Array.isArray(e)) continue;
         const kind = e[0];
-        if (kind === 'spawn') { this._track(e[1]); continue; }
+        if (kind === 'spawn') {
+          if (!fresh.has(e[1]?.id)) this._track(e[1]);
+          if (e[1]) this.warmBattleSounds([e[1]]);
+          continue;
+        }
         if (kind === 'layer') {
           this.layerGain(e[2], e[3], 'battle');
         } else if (kind === 'atk') {
@@ -1830,7 +1898,7 @@ export class AudioManager {
           if (!src) continue;
           // only a hostile attack authors the target's next impact (a heal — an ally aiming at an ally — never does)
           const tgt = this.units.get(e[2]);
-          const skillActive = !!(e[4]?.skillAttack || src.skillActive);
+          const skillActive = e[4]?.skillAttack ?? src.skillActive;
           if (tgt && tgt.side !== src.side) this.lastAttacker.set(e[2], { def: src.def, at: now, skillIndex: src.skillIndex ?? null, skillActive });
           if (e[4]?.extraTarget) continue;
           if (!this.unit(src.def, 'attack', e[1], src.skillIndex ?? undefined, skillActive) && src.side === 'enemy') this.battle('enemyHit', { unitKey: `${e[1]}:atk`, volume: 0.35 });
@@ -1851,7 +1919,7 @@ export class AudioManager {
               ? this.getManifest()?.audio?.sfx?.units?.[u.def]?.skillLoops?.[u.skillIndex] : null;
             const bank = this.getManifest()?.audio?.sfx?.units?.[u.def];
             // 渲染侧负责该干员的循环声与起手音时，这里不再播（否则同一段音频会被两处各放一次）
-            if (!bank?.talula?.renderAnchors) {
+            if (!(this.renderAnchorsReady && bank?.talula?.renderAnchors)) {
               if (typeof loopUrl === 'string') this._startSkillAmbient(e[1], loopUrl);
               else this.unit(u.def, 'skill', e[1], u.skillIndex ?? undefined);
             }
@@ -1870,9 +1938,12 @@ export class AudioManager {
           }
         } else if (kind === 'skill') {
           // ['skill', id, 0] = the skill ENDED (the sim's skills.js: `b._ev(['skill', u.id, 0])`): back to the unit's own
-          // attack / impact. The end carries no sound of its own (the activation sound belongs to the start).
+          // attack / impact. Some skills also declare their own end cue.
           const u = this.units.get(e[1]);
-          if (u) u.skillActive = false;
+          if (u?.skillActive) {
+            u.skillActive = false;
+            this.unit(u.def, 'skillEnd', e[1], u.skillIndex ?? undefined);
+          }
           if (!this.getManifest()?.audio?.sfx?.units?.[u?.def]?.talula?.renderAnchors) {
             this._stopSkillAmbient(e[1]);
           }

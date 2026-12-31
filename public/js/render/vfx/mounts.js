@@ -201,7 +201,19 @@ export function unitPoint(skin, kind, unit, out = [0, 0, 0]) {
   const b = p ? liveBone(p, unit) : null;
   if (b) {
     const t = (Number.isFinite(unit.tilt) ? unit.tilt : SKELETON_TILT) * DEG;
-    // Live bones are relative to the drawn model; extracted points already include the prefab's stance.
+    // A Spine bone is a screen-plane offset from the model, including camera yaw and roll.
+    const stance = unit.view?.stance;
+    const camera = unit.view?.ctx?.cam?.();
+    if (camera?.project && camera?.unproject) {
+      const z = (unit.z || 0) + (stance?.z ?? 0);
+      const model = camera.project(unit.x + (stance?.x ?? 0), unit.y + (stance?.y ?? 0), z);
+      const height = z + b.up * Math.sin(t);
+      const point = model?.s > 0 && camera.unproject(model.x + b.x * model.s, model.y - b.up * model.s, height);
+      if (point) {
+        out[0] = point.x - 10; out[1] = point.y - 9; out[2] = -height;
+        return out;
+      }
+    }
     out[0] += b.x + (unit.view?.stance?.x ?? 0);
     out[1] += b.up * Math.cos(t) + (unit.view?.stance?.y ?? 0);
     out[2] -= b.up * Math.sin(t) + (unit.view?.stance?.z ?? 0);

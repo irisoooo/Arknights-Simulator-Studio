@@ -36,3 +36,4 @@ publish-to-github.ps1
 /data/*
 !/data/README.md
 /.interlude-backup/
+.venv-extract/

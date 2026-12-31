@@ -96,7 +96,10 @@
 .sb .hand__more:hover { border-color: var(--accent); color: var(--accent); background: #63d7bd0a; }
 .sb .oskills { background: var(--terminal-scan), var(--glass-solid); border-color: var(--hair-2); border-radius: .055rem; clip-path: none; }
 .sb .oskill { border-radius: .035rem; }
-.sb .oskill.is-on { border-color: var(--accent); background: #63d7bd0d; box-shadow: 0 0 0 1px #63d7bd88; }
+.sb .oskill[aria-pressed="false"]:not(:hover) img { opacity: .65; }
+.sb .oskill.is-on { border-color: #fff0bb; background: #231a0e; box-shadow: 0 0 0 3px #ffb444, 0 0 12px #ffae4080; transform: translateY(-5px); z-index: 1; }
+.sb .oskill.is-on .oskill__n { background: #ffbc52; color: #16191b; padding: 1px 4px; font-weight: 900; text-shadow: none; }
+.sb .oskill.is-on::after { content: '✓'; position: absolute; right: -2px; top: -2px; background: #ffbc52; color: #16191b; font: bold 14px/18px sans-serif; width: 18px; text-align: center; }
 .sb .hud__detail { background: var(--terminal-scan), var(--terminal-noise), linear-gradient(130deg, #24282cf5, #14181bf5); border-color: var(--hair-2); border-left: 3px solid var(--amber); border-radius: .07rem; clip-path: polygon(0 0, calc(100% - .14rem) 0, 100% .14rem, 100% 100%, 0 100%); box-shadow: 0 .1rem .4rem #0009; }
 .sb .dt__basic { border-right-color: var(--hair); }
 .sb .dt__tag { color: var(--amber); border-color: #efa84b55; background: #efa84b0a; }

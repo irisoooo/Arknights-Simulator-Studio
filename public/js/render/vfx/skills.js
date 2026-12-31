@@ -637,9 +637,15 @@ export function skillPlan(idx, unitKey, skillId, opts = {}) {
   plan.kind = kindOf(opts.rec, skill.rootClass);
   let attach = [];
   if (Number.isInteger(skill.mode)) {
-    plan.mode = skill.mode;
-    plan.modeName = unit?.modes?.[skill.mode]?.name ?? null;
-    attach = attachUses(unit?.modes?.[skill.mode]);
+    // A mode label can differ from its skill slot. The explicit mapping wins over a guessed name.
+    const owner = skill.modeBy === 'name' && Object.entries(unit?.skills || {})
+      .find(([key, entry]) => key !== id && entry.modeBy === 'data' && entry.mode === skill.mode)?.[0];
+    if (owner) plan.modeConflict = { inferred: unit?.modes?.[skill.mode]?.name ?? null, owner };
+    else {
+      plan.mode = skill.mode;
+      plan.modeName = unit?.modes?.[skill.mode]?.name ?? null;
+      attach = attachUses(unit?.modes?.[skill.mode]);
+    }
   }
   if (typeof skill.rootClass === 'string' && skill.rootClass) plan.rootClass = skill.rootClass;
   const projs = isObj(idx.projectiles) ? idx.projectiles : {};

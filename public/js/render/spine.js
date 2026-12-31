@@ -490,7 +490,7 @@ export class SpineActor {
     this.skillOn = false;
     this.skillClipOnce = false;    // skillBegin: the skill's own clip plays once (a clip with no Begin / own Idle)
     this.skillEndPending = false;  // … and the skill turned off inside it: play its End clip / base when it ends
-    this.skillBeginPending = false; // setSkill(true) during a stun: Begin plays when the stun ends (§34.4.1)
+    this.skillBeginPending = false; // an active skill begins after deploy, stun or a form transition
     this.attackUntil = 0;
     this.clock = 0;
     this.current = '';
@@ -725,17 +725,7 @@ export class SpineActor {
     this.mode = 'base';
     // [ASSUMED] DESIGN §34.4.1: Begin cannot play under a stun. A skill that turned on during it plays Begin
     // now and queues the loop. A skill that was already on resumes the loop through _idleName (no second Begin).
-    if (this.skillBeginPending && this._skillLoopHeld()) {
-      this.skillBeginPending = false;
-      const sk = this.roles.skill;
-      this.mode = 'skillBegin';
-      this._play(sk.begin, false, { mix: 0.08 });
-      this.skillBeginUntil = this.clock + this.dur(sk.begin);
-      if (this.has(sk.loop)) this._queue(sk.loop, true);
-      return;
-    }
-    this.skillBeginPending = false;
-    this._play(this._baseName(), true);
+    if (!this._resumeSkillBegin()) this._play(this._baseName(), true);
   }
 
   /**
@@ -744,7 +734,7 @@ export class SpineActor {
    * false when it is still too early (call again next frame) or there is nothing to wind up.
    */
   windUp(interval, lead, once = false, native = false) {
-    if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change' || !(lead >= 0)) return false;
+    if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change' || this.mode === 'skillBegin' || !(lead >= 0)) return false;
     // 模块声明的施法正占着动作：这期间的攻击不出挥砍，等施法自己收尾
     if (castHold && Number(castHold(this)) > this.clock) return false;
     const forcedUp = attackClip ? attackClip(this) : null;
@@ -798,7 +788,7 @@ export class SpineActor {
    * cast (no rhythm): the clip plays once at its own speed from its strike frame, then the resting state.
    */
   attack(interval, once = false, native = false) {
-    if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change') return;   // a form change plays out
+    if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change' || this.mode === 'skillBegin') return;
     // 模块声明的施法占着动作（塔露拉 S1）：这次攻击只结算伤害，不再另起一段挥砍把施法顶掉
     if (castHold && Number(castHold(this)) > this.clock) return;
     if (!once) this.interval = clampN(Number.isFinite(interval) && interval > 0 ? interval : this.interval, 0.08, 8);
@@ -873,7 +863,8 @@ export class SpineActor {
   _skillLoopHeld() {
     const sk = this.roles.skill;
     if (!this.skillOn || !sk || sk.via === 'attack') return false;
-    if (!this.has(sk.begin) || !this.has(sk.loop) || !this.has(sk.end)) return false;
+    if (!this.has(sk.begin) || !this.has(sk.loop)) return false;
+    if (!this.has(sk.end) && !/loop(?:_[a-z0-9]+)?$/i.test(sk.loop)) return false;
     if (sk.idle && sk.idle !== sk.loop && this.has(sk.idle)) return false;
     return true;
   }
@@ -985,22 +976,26 @@ export class SpineActor {
     return dur * 0.5;
   }
 
+  _resumeSkillBegin() {
+    if (!this.skillBeginPending) return false;
+    this.skillBeginPending = false;
+    if (!this.skillOn) return false;
+    this.skillOn = false;
+    this.setSkill(true);
+    return this.mode === 'skillBegin';
+  }
+
   /** Skill active flag changed. */
   setSkill(on) {
     on = !!on;
     if (on === this.skillOn || this.dead) return;
     this.skillOn = on;
     const sk = this.roles.skill;
-    if (this.mode === 'stun' || this.mode === 'die') {
-      // [ASSUMED] DESIGN §34.4.1: Begin waits out a stun. A skill that is already on keeps its loop via _idleName.
-      if (on && this.mode === 'stun' && this._skillLoopHeld()) this.skillBeginPending = true;
-      if (!on) this.skillBeginPending = false;
+    if (this.mode === 'stun' || this.mode === 'deploy' || this.mode === 'change' || this.mode === 'die') {
+      this.skillBeginPending = on && this.mode !== 'die';
       return;
     }
     this.skillBeginPending = false;
-    // a skill that ends as the unit (re)deploys — 乌尔比安's 【返回】 is a 【移动】 (sim Battle.moveRedeploy) right before
-    // his S3's 'skill' off event — lets the deploy clip play out (then the plain idle) instead of cutting it with the End
-    if (!on && this.mode === 'deploy') return;
     if (on && sk) {
       this.skillEndPending = false;
       this.skillClipOnce = false;
@@ -1012,9 +1007,7 @@ export class SpineActor {
         const beginDur = Number(sk.beginDur) > 0 ? Number(sk.beginDur) : beginFull;
         this._play(sk.begin, false, { mix: 0.08, timeScale: beginFull > 0 ? beginFull / beginDur : 1 });
         this.skillBeginUntil = this.clock + beginDur;
-        // then the skill's own idle until an attack plays its loop (community report #23); without one, the loop
-        const next = this._skillIdle() || (this.has(sk.loop) ? sk.loop : null);
-        if (next) this._queue(next, true);
+        // The game clock owns this transition, including a shortened Begin.
       } else if (!this.has(sk.idle) && this.has(sk.loop) && sk.via !== 'attack' && sk.loop !== this.roles.attack?.loop && !this._skillIsBuffOnly()) {
         // No Begin and no own Idle: the skill's clip IS its animation (德克萨斯 剑雨 — anims.skill {begin:null,
         // loop:'Skill', end:null}, the 2.17 s clip; 58 instant skills in all). Play it once for its own length. An
@@ -1029,7 +1022,7 @@ export class SpineActor {
     } else if (!on && sk) {
       // an instant skill switches off while its own one-shot clip runs: let the clip finish — the state machine plays
       // its End clip (or the base) when the window ends — instead of cutting it with End / base right now
-      if (this.skillClipOnce && this.clock < this.skillBeginUntil) {
+      if (this.mode === 'skillBegin' && this.clock < this.skillBeginUntil) {
         this.skillEndPending = true;
         return;
       }
@@ -1056,6 +1049,7 @@ export class SpineActor {
     if (this.dead) return;
     const d = this.roles.deploy;
     if (this.has(d) && d !== this.roles.idle) {
+      if (this.mode === 'skillBegin' && this.skillOn) this.skillBeginPending = true;
       this.mode = 'deploy';
       this._play(d, false, { mix: 0 });
       this.deployAt = this.clock;
@@ -1177,10 +1171,9 @@ export class SpineActor {
             this.mode = 'skillEnd';
             this._play(sk.end, false, { mix: 0.08 });
             this.skillEndUntil = this.clock + this.dur(sk.end);
-          } else if (once || pending || !this.has(sk?.loop)) {
-            // the one-shot clip is over (or the skill has no loop clip at all): rest. A Begin clip with a queued next
-            // clip (the loop, or the skill's own idle) needs no play here — it is already on the track
-            this._play(this._baseName(), true);
+          } else {
+            const loop = !once && this.skillOn ? this._skillIdle() || (this.has(sk?.loop) ? sk.loop : null) : null;
+            this._play(loop || this._baseName(), true);
           }
         }
         break;
@@ -1188,12 +1181,16 @@ export class SpineActor {
         if (this.clock >= this.skillEndUntil) { this.mode = 'base'; this._play(this._baseName(), true); }
         break;
       case 'deploy':
-        if (this.clock >= this.deployUntil) { this.mode = 'base'; this._play(this._baseName(), true); }
+        if (this.clock >= this.deployUntil) {
+          this.mode = 'base';
+          if (!this._resumeSkillBegin()) this._play(this._baseName(), true);
+        }
         break;
       case 'change':
         if (this.clock >= this.changeUntil) {
           this.mode = 'base';
-          if (this.stunWanted) { this.stunWanted = false; this._enterStun(); } else this._play(this._baseName(), true);
+          if (this.stunWanted) { this.stunWanted = false; this._enterStun(); }
+          else if (!this._resumeSkillBegin()) this._play(this._baseName(), true);
         }
         break;
       default: break;

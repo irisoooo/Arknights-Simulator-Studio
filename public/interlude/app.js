@@ -5,21 +5,22 @@ const params=new URLSearchParams(location.search)
 const campaign=params.get('campaign')
 const reader=!!campaign||params.has('reader')
 const status=text=>$(playing?'play-status':reader?'reader-status':'status').textContent=text
-const key='interlude.project.1',runKey='interlude.run',returnKey='interlude.return',readerKey='interlude.reader'
+const baseKey='interlude.project.2'
+let editId=params.get('edit') || ''
+const targetSeries=params.get('series') || ''
+let draftKey=editId ? baseKey+':'+editId : targetSeries ? baseKey+':series:'+targetSeries : baseKey
+let restoredDraft=false
+let publishing=false, editReady=!editId
+const api='/api/interlude-stories'
 const blank=()=>({type:'line',who:'旁白',words:'',bg:'',left:'',right:'',audio:'',sfx:'',fit:'contain',side:'',...PORTRAIT_DEFAULTS})
 const sample={version:1,title:'未命名幕间',nodes:[
  {...blank(),words:'过了午夜，山谷里就没有车了。'},
  {...blank(),who:'报务员',words:'那桥上的灯是谁的？'},
  {...blank(),words:'信号塔亮了一下，铁轨开始震动。'},
  {...blank(),who:'守灯人',words:'把灯打过去。看看车上还有没有人。'}]}
-let book=structuredClone(sample),at=0,history=[],levels=[],playing=false,auto=false,timer
+let book=structuredClone(sample),at=0,history=[],playing=false,auto=false,timer
 const indexed=new Map(), portraits=new Map(), stageParts=new WeakMap()
 const sides=['left','right']
-if(campaign){
- $('reader-back').href='/studio/workspace.html#story-stage/'+encodeURIComponent(campaign)
- $('reader-back').textContent='‹ 返回关卡'
- $('reader-file').hidden=true
-}
 const mediaTypes={portrait:'立绘',background:'背景',cg:'CG',music:'音乐',sfx:'音效'}
 function mediaKind(item){
  if(item.type!=='background')return item.type
@@ -38,7 +39,7 @@ function playAudio(el,url){
  el.play().catch(error=>{if(error.name!=='AbortError')status('音频暂不可播放')})
 }
 function sound(node,changed){
- const bgm=node?.type==='line'?indexed.get(node.audio):null
+ const bgm=indexed.get(node.audio)
  const next=bgm?.type==='music'?bgm.url:''
  if(next!==musicKey){
   music.pause();music.onended=null;musicKey=next
@@ -56,17 +57,27 @@ function sound(node,changed){
 }
 const current=()=>book.nodes[at]
 const clamped=n=>Math.min(book.nodes.length-1,Math.max(0,Number(n)|0))
+function dialogue(value){
+ const script=parseStory(value)
+ script.nodes=script.nodes.filter(node=>node.type==='line')
+ return script
+}
 if(!reader)try{
- const saved=JSON.parse(localStorage.getItem(key))
- if(saved){book=parseStory(saved.book);at=clamped(saved.at)}
+ const saved=JSON.parse(localStorage.getItem(draftKey) ?? (draftKey===baseKey ? localStorage.getItem('interlude.project.1') : null))
+ if(saved){
+  restoredDraft=true
+  book=dialogue(saved.book)
+  if(!book.nodes.length)book.nodes=[blank()]
+  at=clamped(saved.book.nodes.slice(0,saved.at).filter(node=>node.type==='line').length)
+ }
 }catch{status('草稿读取失败')}
 function save(){
  if(reader)return
- try{localStorage.setItem(key,JSON.stringify({book,at}));if(!playing)status('已保存到本机')}
+ try{localStorage.setItem(draftKey,JSON.stringify({book,at}));if(!playing)status('已保存到本机')}
  catch{status('本地空间不足，请导出剧本')}
 }
 function remember(){history.push({book:structuredClone(book),at});if(history.length>25)history.shift();$('undo').disabled=false}
-function nameOf(n){return n.type==='battle'?'作战　'+(n.name||'未绑定关卡'):n.who+'　'+n.words}
+function nameOf(n){return n.who+'　'+n.words}
 function button(label,action){
  const b=document.createElement('button');b.textContent=label;b.onclick=action;return b
 }
@@ -78,12 +89,6 @@ function options(id,values,value,empty){
  }
  for(const [v,label] of values)el.add(new Option(label,v))
  el.value=value
-}
-async function fetchLevels(){
- try{
-  const data=await readJson('/api/levels')
-  levels=data.levels.map(x=>x.level).filter(l=>l&&typeof l.id==='string'&&typeof l.name==='string')
- }catch{levels=[]}
 }
 function leaf(url){
  try{return decodeURIComponent(url.split('/').at(-1))}catch{return url.split('/').at(-1)}
@@ -144,7 +149,6 @@ function portraitOptions(side,n){
 }
 function updateMediaOptions(){
  const n=current()
- if(n.type!=='line')return
  const entries=searchMedia(libraryEntries),kind=$('media-kind').value
  for(const [id,type] of Object.entries({bg:'background',audio:'music',sfx:'sfx'})){
   const matches=entries.filter(item=>item.type===type && (id!=='bg'||!['background','cg'].includes(kind)||item.kind===kind))
@@ -161,25 +165,20 @@ function stage(el,n){
    img.onerror=()=>{if(img.dataset.asset)status('文件不可用 · '+leaf(img.dataset.asset))}
    el.append(img);parts[cls]=img
   }
-  const caption=document.createElement('span')
-  caption.className='battle-caption'
-  el.append(caption);parts.caption=caption
   stageParts.set(el,parts)
  }
- const parts=stageParts.get(el),line=n.type==='line'
+ const parts=stageParts.get(el)
  function image(key,cls,type){
   const item=indexed.get(key),img=parts[cls]
   const url=item?.type===type?item.url:''
   if(url && img.dataset.asset!==url){img.dataset.asset=url;img.src=url}
   img.classList.toggle('missing',!url)
  }
- parts.caption.hidden=line
- parts.caption.textContent=line?'':'作战 · '+(n.name||'请选择关卡')
- image(line&&n.fit==='contain'?n.bg:'','wash','background')
- image(line?n.bg:'','bg','background')
+ image(n.fit==='contain'?n.bg:'','wash','background')
+ image(n.bg,'bg','background')
  parts.bg.style.objectFit=n.fit==='cover'?'cover':'contain'
  for(const side of sides){
-  image(line?n[side]:'',side,'portrait')
+  image(n[side],side,'portrait')
   const brightness=n[side+'Light']
   parts[side].classList.toggle('quiet',brightness==='dim'||(brightness==='auto'&&!!n.side&&n.side!==side))
   parts[side].style.setProperty('--offset',(Number(n[side+'X']||0)*100/48)+'%')
@@ -201,14 +200,10 @@ function draw(){
  const panel=$('list'),target=panel.children[at]
  const gap=target.getBoundingClientRect().top-panel.getBoundingClientRect().top
  if(gap<0||gap+target.offsetHeight>panel.clientHeight)panel.scrollTop+=gap-panel.clientHeight/2
- const n=current(),isBattle=n.type==='battle'
- $('lines').hidden=isBattle;$('fight').hidden=!isBattle
- if(isBattle)options('level',levels.map(l=>[l.id,l.name]),n.level,'请选择关卡')
- else{
-  updateMediaOptions()
-  for(const id of ['who','words','side','fit',...Object.keys(PORTRAIT_DEFAULTS)])$(id).value=n[id]
-  for(const side of sides)$(side+'X-value').value=n[side+'X']+'%'
- }
+ const n=current()
+ updateMediaOptions()
+ for(const id of ['who','words','side','fit',...Object.keys(PORTRAIT_DEFAULTS)])$(id).value=n[id]
+ for(const side of sides)$(side+'X-value').value=n[side+'X']+'%'
  $('up').disabled=at===0;$('down').disabled=at===book.nodes.length-1
  $('delete').disabled=book.nodes.length===1;$('undo').disabled=!history.length
  library()
@@ -237,27 +232,74 @@ for(const side of sides)$(side+'-character').onchange=()=>{
 function edit(fn){
  remember();fn();save();draw()
 }
-$('level').onchange=()=>edit(()=>{
- current().level=$('level').value
- current().name=levels.find(l=>l.id===current().level)?.name||''
-})
 $('line').onclick=()=>edit(()=>{
- const n=current().type==='line'?{...current(),words:'',sfx:''}:blank()
+ const n={...current(),words:'',sfx:''}
  book.nodes.splice(++at,0,n)
 })
-$('battle').onclick=()=>edit(()=>book.nodes.splice(++at,0,{type:'battle',level:'',name:''}))
 $('delete').onclick=()=>edit(()=>{book.nodes.splice(at,1);at=clamped(at)})
 for(const [id,d] of [['up',-1],['down',1]])$(id).onclick=()=>edit(()=>{
  const n=book.nodes.splice(at,1)[0];at+=d;book.nodes.splice(at,0,n)
 })
 $('undo').onclick=()=>{const old=history.pop();if(old){({book,at}=old);save();draw()}}
-$('refresh').onclick=async()=>{await fetchLevels();draw()}
 $('export').onclick=()=>exportStory(book).catch(e=>status(e.message))
+const publishDialog=$('publish-dialog'),publishForm=$('publish-form'),publishSeries=$('publish-series')
+const publishCancel=$('publish-cancel'),publishStatus=$('publish-status')
+const publishButton=publishForm.querySelector('[type="submit"]')
+async function publish(series){
+ if(publishing)return
+ publishing=true
+ $('publish').disabled=publishCancel.disabled=publishButton.disabled=true
+ const requestedId=editId
+ try{
+  const response=await fetch(requestedId?api+'/'+encodeURIComponent(requestedId):api,{
+   method:requestedId?'PUT':'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify(requestedId?{book}:{series,book})
+  })
+  const result=await response.json()
+  if(!response.ok)throw Error(result.error || '剧情保存失败')
+  editId=result.id
+  draftKey=baseKey+':'+editId
+  historyUrl(editId)
+  save()
+  publishDialog.close()
+  $('publish').textContent='保存剧情'
+  status('已保存剧情')
+ }catch(error){
+  if(publishDialog.open)publishStatus.textContent=error.message
+  else status(error.message)
+ }finally{
+  publishing=false
+  $('publish').disabled=publishCancel.disabled=publishButton.disabled=false
+ }
+}
+function historyUrl(id){
+ const url=new URL(location.href)
+ url.search=''
+ url.searchParams.set('edit',id)
+ window.history.replaceState(null,'',url)
+}
+$('publish').onclick=async()=>{
+ if(!editReady)return
+ if(editId){await publish();return}
+ publishSeries.value=targetSeries
+ publishStatus.textContent=''
+ publishDialog.showModal()
+ try{
+  const {stories}=await readJson(api)
+  const names=new Set(stories.filter(story=>story.inSeries).map(story=>story.series))
+  $('publish-series-names').replaceChildren(...[...names].map(name=>new Option(name)))
+ }catch(error){if(publishDialog.open)publishStatus.textContent=error.message}
+}
+publishCancel.onclick=()=>publishDialog.close()
+publishDialog.oncancel=event=>{if(publishing)event.preventDefault()}
+publishForm.onsubmit=event=>{event.preventDefault();void publish(publishSeries.value.trim())}
+
 $('load').onclick=$('reader-file').onclick=()=>$('json').click()
 $('json').onchange=async e=>{
  try{
   if(!e.target.files.length)return
-  const next=parseStory(await openStoryFile(e.target.files[0]))
+  const next=dialogue(await openStoryFile(e.target.files[0]))
+  if(!next.nodes.length)throw Error('这篇剧本没有可播放的台词')
   if(!reader)remember()
   book=next;at=0
   if(reader)showReader()
@@ -272,14 +314,12 @@ function library(){
  $('count').textContent=selected.length+' 项'+(selected.length>150?' · 搜索可缩小范围':!libraryEntries.length?' · 本机剧情素材库为空':'')
  $('assets').replaceChildren(...selected.slice(0,150).map(item=>{
   const row=button(mediaTypes[item.kind]+'　'+item.label,()=>{
-   if(current().type!=='line')return
    const field=({portrait:'left',background:'bg',music:'audio',sfx:'sfx'})[item.type]
    remember()
    current()[field]=item.key
    save();updateMediaOptions();update()
   })
   row.title=item.label+' · '+item.key
-  row.disabled=current().type!=='line'
   return row
  }))
 }
@@ -288,7 +328,8 @@ $('media-kind').onchange=()=>{library();updateMediaOptions()}
 function showReader(){
  $('edit').hidden=true;$('read').hidden=true;$('reader-entry').hidden=false
  $('reader-title').textContent=book?.title||'剧情播放器'
- $('reader-play').hidden=!book
+ $('reader-play').hidden=!book?.nodes.length
+ $('reader-stories').hidden=!!book
 }
 function stop(){
  playing=false;auto=false;clearTimeout(timer);silent()
@@ -305,24 +346,20 @@ function play(i){
  $('edit').hidden=true;$('read').hidden=false;$('reader-entry').hidden=true
  $('back').textContent=reader?'‹ 剧情':'‹ 编辑器'
  $('play-status').textContent=''
- const n=current(),isBattle=n.type==='battle'
+ const n=current()
  $('name').textContent=book.title
  $('counter').textContent=(at+1)+' / '+book.nodes.length
- $('prev').disabled=at===0||book.nodes[at-1].type==='battle'
- $('next').textContent=isBattle?'开始作战':at===book.nodes.length-1?'结束':'下一句　›'
- $('auto').disabled=isBattle
- if(isBattle){auto=false;$('read').classList.remove('clean')}
+ $('prev').disabled=at===0
+ $('next').textContent=at===book.nodes.length-1?'结束':'下一句　›'
  $('auto').textContent=auto?'停止自动':'自动'
  const panel=$('history')
- let start=at,end=at+1
- while(start>0&&at-start<2&&book.nodes[start-1].type==='line')start--
- while(!isBattle&&end<book.nodes.length&&end-start<4&&book.nodes[end].type==='line')end++
+ const start=Math.max(0,at-2),end=Math.min(book.nodes.length,start+4)
  const items=[]
  for(let j=start;j<end;j++){
   const line=book.nodes[j],b=button('',()=>play(j))
   const who=document.createElement('b'),words=document.createElement('span')
-  who.textContent=line.type==='battle'?'作战':line.who
-  words.textContent=line.type==='battle'?(line.name||'未绑定关卡'):line.words
+  who.textContent=line.who
+  words.textContent=line.words
   b.append(who,words);if(j===at)b.className='active';items.push(b)
  }
  panel.replaceChildren(...items)
@@ -332,24 +369,13 @@ function play(i){
  sound(n,changed)
  if(auto)timer=setTimeout(next,1800+n.words.length*105)
 }
-function next(){
- const n=current()
- if(n.type==='battle'){
-  if(!levels.some(l=>l.id===n.level)){status('找不到已绑定的关卡');return}
-  try{
-   if(reader&&!campaign)sessionStorage.setItem(readerKey,JSON.stringify(book))
-   const destination=reader?campaign?'/interlude/index.html?campaign='+encodeURIComponent(campaign):'/interlude/index.html?reader=1':'/interlude/index.html'
-   sessionStorage.setItem(runKey,JSON.stringify({level:n.level,at,title:book.title,destination}))
-  }catch{status('本次剧情进度无法保存');return}
-  location.assign('/studio/play.html?level='+encodeURIComponent(n.level)+'&squad=1'+(campaign?'&story='+encodeURIComponent(campaign):''))
- }else play(at+1)
-}
+function next(){play(at+1)}
 $('try').onclick=()=>play(at)
 $('reader-play').onclick=()=>play(0);$('back').onclick=stop;$('next').onclick=next
 $('prev').onclick=()=>play(at-1)
 $('auto').onclick=()=>{auto=!auto;play(at)}
 $('hide').onclick=()=>$('read').classList.add('clean')
-$('view').onclick=()=>{if($('read').classList.contains('clean'))$('read').classList.remove('clean');else if(current().type!=='battle')next()}
+$('view').onclick=()=>{if($('read').classList.contains('clean'))$('read').classList.remove('clean');else next()}
 $('mute').onclick=()=>{
  muted=!muted;music.muted=effect.muted=muted
  if(!muted&&music.src&&music.paused)music.play().catch(()=>{})
@@ -362,26 +388,51 @@ document.addEventListener('keydown',e=>{
  if(e.code==='Space'||e.key==='ArrowRight'){e.preventDefault();next()}
  if(e.key==='ArrowLeft'&&!$('prev').disabled)play(at-1)
 })
-let returned=null
-try{returned=JSON.parse(sessionStorage.getItem(returnKey)||'null')}catch{/* 过期的继续记录 */}
-sessionStorage.removeItem(runKey)
-sessionStorage.removeItem(returnKey)
+libraryEntries=await loadMedia()
 if(reader){
- $('edit').hidden=true
  book=null
-}
-const [mediaCatalog]=await Promise.all([loadMedia(),fetchLevels()])
-libraryEntries=mediaCatalog
-if(reader){
  try{
   const incoming=new URLSearchParams(location.hash.slice(1)).get('book')
-  if(campaign)book=parseStory((await readJson('/api/interlude-stories/'+encodeURIComponent(campaign))).book)
-  else if(incoming)book=parseStory(await decodeStory(incoming))
-  else if(returned)book=parseStory(JSON.parse(sessionStorage.getItem(readerKey)))
+  if(campaign){
+   const saved=await readJson(api+'/'+encodeURIComponent(campaign))
+   book=saved.book ? dialogue(saved.book) : null
+   if(!book)throw Error('这个条目还没有剧情')
+  }else if(incoming){
+   book=dialogue(await decodeStory(incoming))
+  }else{
+   const {stories}=await readJson(api)
+   for(const story of stories.filter(story=>story.hasDialogue)){
+    const link=document.createElement('a')
+    link.href='?campaign='+encodeURIComponent(story.id)
+    link.textContent=story.storyTitle || story.title || '未命名幕间'
+    $('reader-stories').append(link)
+   }
+  }
+  if(book&&!book.nodes.length)throw Error('这篇剧本没有可播放的台词')
  }catch(error){status(error.message)}
+ if(campaign && params.get('from')==='stage'){
+  $('reader-back').href='/studio/workspace.html#story-stage/'+encodeURIComponent(campaign)
+  $('reader-back').textContent='‹ 返回详情'
+ }else if(campaign||new URLSearchParams(location.hash.slice(1)).has('book')){
+  $('reader-back').href='?reader=1'
+  $('reader-back').textContent='‹ 剧情播放器'
+ }
  showReader()
-}else{draw();$('edit').hidden=false}
-if(returned&&book&&returned.title===book.title&&book.nodes[returned.at]?.level===returned.level){
- if(reader&&returned.success&&returned.at+1>=book.nodes.length)status('本篇已读完')
- else play(returned.at+(returned.success?1:0))
+}else{
+ if(editId){
+  try{
+   const saved=await readJson(api+'/'+encodeURIComponent(editId))
+   if(!restoredDraft)book=saved.book ? dialogue(saved.book) : {version:1,title:saved.title,nodes:[blank()]}
+   editReady=true
+   $('publish').textContent='保存剧情'
+   $('home').href='/studio/workspace.html#series-manage/'+encodeURIComponent(saved.seriesKey)
+   $('home').textContent='‹ 管理系列'
+  }catch(error){
+   $('publish').disabled=true
+   status(error.message)
+  }
+ }else if(targetSeries && !restoredDraft){
+  book={version:1,title:'未命名幕间',nodes:[blank()]}
+ }
+ draw();$('edit').hidden=false
 }

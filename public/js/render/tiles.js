@@ -658,7 +658,7 @@ export class TileField {
         case 'i': add('infect', 'glow', P.BLEND_MODES.ADD, ORIGINIUM.glow, 1); break;
         case 'm': add('mire', 'dot', P.BLEND_MODES.ADD, 0xc8d890, 2); break;
         case 'I': case 'O': add('tel', 'ring', P.BLEND_MODES.ADD, 0xb36bff, 1); break;
-        case 'S': if (r <= 12) add('gateGlow', 'glow', P.BLEND_MODES.ADD, COLORS.gateRed, 1); break;
+        case 'F': case 'S': if (r <= 12) add('gateGlow', 'glow', P.BLEND_MODES.ADD, COLORS.gateRed, 1); break;
         case 'E': if (r <= 12) add('objGlow', 'glow', P.BLEND_MODES.ADD, COLORS.objBlue, 1); break;
         default: break;
       }
@@ -726,13 +726,13 @@ export class TileField {
     const pen = parsePenRect(this.stage?.config?.enemy_place_rect) || PEN_RECT;
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
       const tile = this.grid[r][c];
-      if (!tile.drawn || (tile.glyph !== 'S' && tile.glyph !== 'E')) continue;
+      if (!tile.drawn || !['S', 'F', 'E'].includes(tile.glyph)) continue;
       const penGate = tile.glyph === 'S' && r >= pen.r0 && r <= pen.r1 && c >= pen.c0 && c <= pen.c1;
-      if ((tile.scenery || r > 12) && !penGate) continue;
+      if (tile.glyph !== 'F' && (tile.scenery || r > 12) && !penGate) continue;
       const g = new this.P.Graphics();
       g.blendMode = this.P.BLEND_MODES.ADD;
       this.layers.props.addChild(g);
-      this.boxes.push({ r, c, gate: tile.glyph === 'S', g });
+      this.boxes.push({ r, c, gate: tile.glyph !== 'E', flying: tile.glyph === 'F', g });
     }
   }
 
@@ -740,7 +740,7 @@ export class TileField {
     const cam = this.cam;
     if (!cam) return;
     const t = this.time;
-    for (const { r, c, gate, g } of this.boxes) {
+    for (const { r, c, gate, flying, g } of this.boxes) {
       g.clear();
       // just in front of its row's blocks, behind the units standing in the gate
       g.zIndex = boxDepthKey(cam, r);
@@ -748,7 +748,8 @@ export class TileField {
       if (!gate) for (const f of this.flashes) if (f.r === r && f.c === c) flash = Math.max(flash, 1 - f.t / 1.2);
       const pulse = gate ? 0.62 + 0.38 * (0.5 + 0.5 * Math.sin(t * 3.4 + c)) : 0.75 + 0.25 * (0.5 + 0.5 * Math.sin(t * 2.1));
       const color = gate ? COLORS.gateRed : flash > 0 ? mixColor(COLORS.objBlue, COLORS.gateRed, flash) : COLORS.objBlue;
-      drawWireBox(g, cam, c, r, 0.02, 0.96, 0.92, color, Math.min(1.25, pulse + flash * 0.6), gate);
+      if (flying) drawFlyMarker(g, cam, c, r, color, pulse);
+      else drawWireBox(g, cam, c, r, 0.02, 0.96, 0.92, color, Math.min(1.25, pulse + flash * 0.6), gate);
     }
   }
 
@@ -1138,6 +1139,19 @@ function drawBush(g, cam, cx, cy, z0, seed) {
 }
 
 const lerp2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+
+/** Winged tile marker when the 3D flying-gate art is unavailable. */
+function drawFlyMarker(g, cam, c, r, color, alpha) {
+  const path = (points, z) => points.flatMap(([x, y]) => {
+    const p = cam.project(c + x, r + y, z);
+    return [p.x, p.y];
+  });
+  const line = Math.max(1, cam.scaleAt(c, r, 0) * .025);
+  g.lineStyle(line, color, alpha * .7);
+  g.drawPolygon(path([[-.46, -.46], [.46, -.46], [.46, .46], [-.46, .46]], .02));
+  g.lineStyle(line * 1.35, color, alpha);
+  g.drawPolygon(path([[-.43,-.03], [-.17,.08], [0,.31], [.17,.08], [.43,-.03], [.43,-.18], [0,-.07], [-.43,-.18]], .27));
+}
 
 /** Glowing wireframe box (gates / objective) with a warning glyph on the front face. */
 function drawWireBox(g, cam, cx, cy, z0, size, height, color, pulse, gate) {

@@ -13,7 +13,7 @@
 // map → flat shading of the atlas; no crate mesh → a procedural box). URLs come from data/local-assets.json only
 // (assets.localUrl) — nothing is guessed. Results are cached per page.
 
-import { resolveUvTable } from './atlas.js';
+import { DESERT_IMAGE, resolveUvTable } from './atlas.js';
 import { parseObj } from './obj.js';
 
 export const THREE_URL = '/vendor/three.module.js';
@@ -58,6 +58,7 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** Manifest key → pack slot. */
 export const PACK_IMAGES = Object.freeze({
   D: ['map/autochess', 'TX_autochessi_D'],
+  desert: DESERT_IMAGE,
   N: ['map/autochess', 'TX_autochessi_N_rgb'],
   R: ['map/autochess', 'TX_autochessi_M_rough'],
   E: ['map/autochess', 'TX_autochessi_E'],
@@ -84,6 +85,7 @@ export const PACK_MESHES = Object.freeze({
 /** The official gate / objective boxes: prefab node → pack slot (meshes resolved through map/fx/prefab.json). */
 export const GATE_NODES = Object.freeze({
   startDown: 'Start_down', startUp: 'Start_up', startBack: 'Start_back', endDown: 'Start_down1', endUp: 'Start_up1',
+  flyDown: 'S_start_Fly_down', flyMid: 'S_start_Fly_mid', flyUp: 'S_start_Fly_up',
 });
 
 let cached = null;
@@ -149,7 +151,11 @@ export function loadBoardPack(assets) {
       const u = url('map/fx', key);
       const text = u ? await fetchText(u) : null;
       const m = text ? parseObj(text) : null;
-      if (m) meshes.gate[slot] = { mesh: m, material: rec && Array.isArray(rec.materials) ? rec.materials[0] || null : null };
+      if (!m) return;
+      const transform = prefab.find(p => p?.name === rec?.parent && p.parent === '[opt]start_fly');
+      // The flying gate uses two nested offsets under a root scaled to tile units.
+      const offset = transform?.pos?.map((value, axis) => (value + (rec.pos?.[axis] ?? 0)) * .01) ?? null;
+      meshes.gate[slot] = { mesh: m, material: rec?.materials?.[0] ?? null, offset };
     }));
     return {
       key: `${dUrl}#${tiles?.version || 0}`,

@@ -36,9 +36,8 @@ export async function exportStory(book) {
   const destination = new URL('/interlude/index.html?reader=1', location.origin);
   if (encoded.length < 1_800_000) destination.hash = 'book=' + encoded;
   const title = esc(book.title || '未命名幕间');
-  const transcript = book.nodes.map((n) => n.type === 'battle'
-    ? '<h2>作战 · ' + esc(n.name || '未绑定关卡') + '</h2>'
-    : '<p><strong>' + esc(n.who) + '</strong> ' + esc(n.words) + '</p>').join('');
+  const transcript = book.nodes.filter(n => n.type === 'line')
+    .map(n => '<p><strong>' + esc(n.who) + '</strong> ' + esc(n.words) + '</p>').join('');
   const instruction = destination.hash ? '在模拟器中播放' : '打开播放器，再选择本剧情文件';
   const page = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<meta name="interlude-book" content="' + encoded + '"><title>' + title + '</title>' +

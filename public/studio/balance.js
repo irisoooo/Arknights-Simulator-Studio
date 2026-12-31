@@ -9,10 +9,12 @@ import { readBalance, describeOperator, balanceEdits, validField } from '/sandbo
 
 const $ = id => document.getElementById(id);
 const form=$('balance-form'), operator=$('operator'), find=$('operator-search'), fields=$('balance-fields');
+const findRarity=$('operator-rarity'), findProfession=$('operator-profession');
 const tabs=$('balance-tabs'), status=$('balance-status'), reset=$('balance-reset'), save=form.querySelector('[type="submit"]');
 const labels={ basic:'基础与范围', skills:'技能', trait:'特性', talents:'天赋', modules:'模组', summons:'召唤物', engine:'战斗参数' };
 const pageSelect=$('balance-page'), pageName=$('balance-page-name'), copy=$('balance-copy');
 const rosterDialog=$('balance-roster'), rosterFind=$('balance-roster-search'), rosterPicked=$('balance-roster-picked');
+const rosterRarity=$('balance-roster-rarity'), rosterProfession=$('balance-roster-profession');
 const copyDialog=$('balance-copy-dialog'), copyName=$('balance-copy-name'), copyStatus=$('balance-copy-status');
 const workspaces=new Map();
 let pages=[], legacyPage=null, page, pendingRoster;
@@ -44,6 +46,7 @@ function choosePage(id) {
   pageName.value=page?.name || '';
   rosterSummary();
   find.value='';
+  findRarity.value=''; findProfession.value='';
   filter();
 }
 
@@ -51,8 +54,11 @@ function rosterSummary() {
   $('balance-roster-open').textContent='选择干员 · '+(page?.roster.size ?? 0)+' 名';
 }
 
-function matches(id,query) {
-  return (records[id].name+' '+id).toLowerCase().includes(query);
+function matches(id,query,rarity,profession) {
+  const record=records[id];
+  return (!rarity || Number(record.rarity)===rarity)
+    && (!profession || record.profession===profession)
+    && [record.name,id,record.charId].join(' ').toLowerCase().includes(query);
 }
 
 function rosterCount() {
@@ -61,7 +67,10 @@ function rosterCount() {
 
 function renderRoster() {
   const query=rosterFind.value.trim().toLowerCase();
-  const options=ids.filter(id=>matches(id,query)&&(!rosterPicked.checked||pendingRoster.has(id)));
+  const rarity=Number(rosterRarity.value), profession=rosterProfession.value;
+  const options=ids.filter(id=>
+    matches(id,query,rarity,profession) &&
+    (!rosterPicked.checked || pendingRoster.has(id)));
   const grid=$('balance-roster-list');
   const focused=grid.contains(document.activeElement) ? document.activeElement.value : '';
   const scrollTop=grid.scrollTop;
@@ -101,6 +110,7 @@ function renderRoster() {
 function openRoster() {
   pendingRoster=new Set(page.roster);
   rosterFind.value=''; rosterPicked.checked=false;
+  rosterRarity.value=''; rosterProfession.value='';
   renderRoster();
   rosterDialog.showModal();
   rosterFind.focus();
@@ -274,7 +284,8 @@ function choose(id) {
 
 function filter() {
   const query=find.value.trim().toLowerCase();
-  const available=ids.filter(id=>(!page||page.roster.has(id))&&matches(id,query));
+  const rarity=Number(findRarity.value), profession=findProfession.value;
+  const available=ids.filter(id=>(!page||page.roster.has(id))&&matches(id,query,rarity,profession));
   operator.replaceChildren(...available.map(id=>new Option(records[id].name,id)));
   operator.disabled=!available.length;
   if(available.includes(selected))operator.value=selected;
@@ -340,6 +351,16 @@ $('balance-roster-apply').onclick=()=>{
   if(page.roster.size)status.textContent='名单已更新，请保存数值页';
 };
 rosterFind.oninput=rosterPicked.onchange=renderRoster;
+rosterRarity.onchange=rosterProfession.onchange=renderRoster;
+findRarity.onchange=findProfession.onchange=filter;
+for(const select of [findRarity,rosterRarity]){
+  select.replaceChildren(new Option('全部星级',''),
+    ...[6,5,4,3,2,1].map(stars=>new Option(stars+' 星',String(stars))));
+}
+for(const select of [findProfession,rosterProfession]){
+  select.replaceChildren(new Option('全部职业',''),
+    ...PROFESSIONS.filter(([key])=>key).map(([key,label])=>new Option(label,key)));
+}
 copy.onclick=()=>{
   copyName.value=(pageName.value.trim()||'数值页').slice(0,37)+' 副本';
   copyStatus.textContent='';

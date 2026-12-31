@@ -2,8 +2,8 @@
 // autochess board at runtime (DESIGN §15): pure JS, no three import (tested in Node; render/board3d/scene.js turns
 // the buckets into merged BufferGeometries).
 //
-//   const board = buildBoard(stage, { uv: resolveUvTable(tiles), crate?: objMesh, area?: AREAS.normal })
-//   → { grid, buckets: { board, decal, pipe, glass, raised, raisedDecal }, gates: [{ r, c, kind: 'start'|'end' }], devices: [...],
+//   const board = buildBoard(stage, { uv: resolveUvTable(tiles), area: AREAS.normal, desert: true })
+//   → { grid, buckets: { board, desert, decal, pipe, glass, raised, raisedDecal }, gates: [{ r, c, kind: 'start'|'fly'|'end' }], devices: [...],
 //       terrain: { water, mire, smog, infection: [[r,c]…] }, edges: [...cyan field edge strips], bounds, stats }
 // `raised` / `raisedDecal` repeat only the device slabs — 射击台, 特制水上平台, 封印的地面 — with their side faces
 // reaching below the ground: those are runtime devices that an official scene (scene.js) does not contain, so they are
@@ -195,6 +195,7 @@ export function classifyStage(stage, area = null) {
         t.glass = t.r >= pen.r0 && t.r <= pen.r1 && t.c >= pen.c0 && t.c <= pen.c1;
         break;
       case 'b': t.rot = (h % 4) * 90; break;
+      case 'F': t.surf = 'concrete'; break;
       case 'S': t.surf = 'concreteArrow'; break;
       case 'E': t.surf = 'ringHatch'; break;
       case 'I': case 'O': t.surf = 'lift'; t.rot = t.glyph === 'O' ? 180 : 0; break;
@@ -325,7 +326,7 @@ function sideFace(g, uvTable, surfName, dir, x0, x1, y0, y1, zb, zt, colBottom, 
 /**
  * Build the whole board of a stage.
  * @param {any} stage data/stages.json entry
- * @param {{ uv?: object, devices?: boolean, platformMesh?: boolean }} [opts] uv = resolveUvTable(tiles.json) (defaults
+ * @param {{ uv?: object, devices?: boolean, platformMesh?: boolean, desert?: boolean }} [opts] uv = resolveUvTable(tiles.json) (defaults
  *   to the built-in table); platformMesh: the 射击台 are drawn with the official model (scene.js), so they get no slab
  */
 export function buildBoard(stage, opts = {}) {
@@ -335,6 +336,7 @@ export function buildBoard(stage, opts = {}) {
   const at = (r, c) => grid[r]?.[c] || null;
   const topZ = (t) => (t.glyph === 'd' ? -BASIN : t.h);
   const board = new Geom(), decal = new Geom(), pipe = new Geom(), glass = new Geom();
+  const desert = new Geom();
   const raised = new Geom(), raisedDecal = new Geom();
   const gates = [], terrain = { water: [], mire: [], smog: [], infection: [] };
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -357,7 +359,10 @@ export function buildBoard(stage, opts = {}) {
     };
     const ao = [occl(-1, -1), occl(1, -1), occl(1, 1), occl(-1, 1)];
     const [inset, drop] = t.raised ? BEVEL.block : BEVEL.low;
-    bevelTop(t.glass ? glass : board, UVT, t, zt, inset, t.glyph === 'd' ? 0 : drop, ao, tint);
+    const desertSurface = UVT[t.surf]?.src === 'desert';
+    const top = desertSurface && !opts.desert ? { ...t, surf: 'concrete' } : t;
+    const topMesh = t.glass ? glass : desertSurface && opts.desert ? desert : board;
+    bevelTop(topMesh, UVT, top, zt, inset, t.glyph === 'd' ? 0 : drop, ao, tint);
     if (t.panels) benchPanels(board, UVT, t, zt, ao);
     const zEdge = zt - (t.glyph === 'd' ? 0 : drop);
     // sides: towards lower drawn neighbours (block sides / basin walls) and the island edge (cliffs)
@@ -380,6 +385,7 @@ export function buildBoard(stage, opts = {}) {
     }
     // per-glyph extras
     switch (t.glyph) {
+      case 'F': gates.push({ r, c, kind: 'fly', z: zt }); break;
       case 'S': gates.push({ r, c, kind: 'start', z: 0 }); break;
       case 'E': gates.push({ r, c, kind: 'end', z: 0 }); break;
       case 'I': case 'O': {
@@ -465,9 +471,9 @@ export function buildBoard(stage, opts = {}) {
 
   return {
     grid, gates, devices, terrain, edges,
-    buckets: { board: board.finish(), decal: decal.finish(), pipe: pipe.finish(), glass: glass.finish(), raised: raised.finish(), raisedDecal: raisedDecal.finish() },
+    buckets: { board: board.finish(), desert: desert.finish(), decal: decal.finish(), pipe: pipe.finish(), glass: glass.finish(), raised: raised.finish(), raisedDecal: raisedDecal.finish() },
     bounds: { x0: minX, x1: maxX, y0: minY, y1: maxY },
-    stats: { tiles: grid.flat().filter((t) => t.drawn).length, vertices: board.vertexCount + decal.vertexCount + pipe.vertexCount },
+    stats: { tiles: grid.flat().filter((t) => t.drawn).length, vertices: board.vertexCount + desert.vertexCount + decal.vertexCount + pipe.vertexCount },
   };
 }
 

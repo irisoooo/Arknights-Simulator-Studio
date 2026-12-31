@@ -37,7 +37,7 @@ export function renderHand(refs, squad, sel, { sandbox }) {
   if (sig === refs._handSig) { updateState(); return; }
   refs._handSig = sig;
   refs.hand.classList.toggle('hand--tight', squad.length > 9);
-  refs.hand.style.setProperty('--hand-count', String(Math.max(1, squad.length)));
+  refs.hand.style.setProperty('--hand-count', String(Math.max(1, squad.length))); 
 
   const cards = squad.map((o) => {
     const editable = sandbox && !o.token;
@@ -45,7 +45,7 @@ export function renderHand(refs, squad, sel, { sandbox }) {
     const skills = (editable ? o.skills || [] : []).map((sk, i) => {
       const url = skillIcon(sk.skillId);
       const onS = on && i === sel.skillIndex;
-      return `<button class="oskill${onS ? ' is-on' : ''}" data-act="skill" data-s="${i}" type="button">
+      return `<button class="oskill${onS ? ' is-on' : ''}" data-act="skill" aria-pressed="${onS}" aria-label="S${i + 1} ${esc(sk.name)}" data-s="${i}" type="button">
         ${url ? `<img src="${esc(url)}" alt="" loading="lazy" />` : `<i class="oskill__ph">S${i + 1}</i>`}
         <b class="oskill__n">S${i + 1}</b>
         <span class="oskill__tip">S${i + 1} · ${esc(sk.name || '—')}</span>

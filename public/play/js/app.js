@@ -16,11 +16,12 @@ import { createLevelRun } from '../../sandbox/js/level-run.js';
 import { readTeams, writeTeam, cleanTeam } from './team-store.js';
 import { createAutoScroll } from '../../sandbox/js/ui/auto-scroll.js';
 import { createDescriptionPager } from './description-pager.js';
-import { storyStageUrl } from '/interlude/bridge.js';
+import { seriesStageUrl } from '../../sandbox/js/series-stage.js';
 
 const root = document.getElementById('start');
-const storyId = new URLSearchParams(location.search).get('story');
-const returnToStory = storyStageUrl(storyId);
+const params = new URLSearchParams(location.search);
+const seriesStageId = params.get('seriesStage') ?? params.get('story');
+const returnToSeries = seriesStageUrl(seriesStageId);
 const context = { rows: ROWS, cols: COLS, enemyKeys: LIBRARY_KEYS };
 const enemyNames = Object.fromEntries([...ENEMY_LIBRARY.official, ...ENEMY_LIBRARY.statsOnly].map((e) => [e.key, e]));
 let selected = null, transient = null, screen = 'levels', team = cleanTeam(), teamIndex = 0;
@@ -165,7 +166,7 @@ function renderPreparation() {
   descriptionPager?.destroy(); descriptionPager = null;
   const resumeAuto = autoEnabled;
   rosterAuto?.destroy();
-  screen = 'team'; root.className = 'operation-screen'; setTerminalState('menu', () => { saveTeam(); error = ''; if (returnToStory) window.top.location.assign(returnToStory); else renderLevels(); });
+  screen = 'team'; root.className = 'operation-screen'; setTerminalState('menu', () => { saveTeam(); error = ''; if (returnToSeries) window.top.location.assign(returnToSeries); else renderLevels(); });
   root.innerHTML = `<header class="operation-head"><h1>${esc(selected.name)}</h1><span class="op-grow"></span><b>作战编队 <span data-team-count>${team.ids.length}</span> / ${MAX_SQUAD}</b><button class="op-button op-button--primary" data-action="battle">开始战斗 →</button></header>
     <div class="operation-team-bar"><nav class="operation-teams" aria-label="选择编队">${readTeams(teamScope()).map((t, i) => `<button class="op-button${i === teamIndex ? ' is-on' : ''}" data-team="${i}" title="${esc(t.name)}" aria-pressed="${i === teamIndex}"><small>${String(i + 1).padStart(2, '0')}</small><span>${esc(t.name)}</span></button>`).join('')}</nav><div class="operation-team-tools">${balanceOptions()}<input maxlength="24" data-team-name value="${esc(team.name)}" aria-label="编队名称"><button class="op-button" data-action="save-team">保存编队</button><button class="op-button" data-action="clear-team">清空</button><label class="operation-quick-switch" title="开启后，点选干员即可编入或移出队伍"><input type="checkbox" data-quick${quick ? ' checked' : ''}><span>快速编队</span><b aria-hidden="true">${quick ? '开' : '关'}</b></label></div></div>
     <div class="operation-team"><nav class="operation-professions">${PROFESSIONS.map(([id, name]) => `<button class="op-button${profession === id ? ' is-on' : ''}" data-profession="${id}">${name}</button>`).join('')}</nav>
@@ -208,7 +209,7 @@ async function startBattle() {
   if (!team.ids.length) throw Error('请至少选择一名干员');
   const run = createLevelRun(rosterLevel, team.ids, team.skills, team.modules);
   saveTeam();
-  if (returnToStory) run.storyId = storyId;
+  if (returnToSeries) run.seriesStageId = seriesStageId;
   // 出战配置只在本次页面内传递；不激活、不覆盖自由沙盒的当前现场或存档槽。
   await terminalTransition(async () => {
     descriptionPager?.destroy(); descriptionPager = null;

@@ -2,9 +2,9 @@
 <title>幕间剧情</title><link href="style.css" rel="stylesheet"></head>
 <body><main id="edit" hidden>
 <header><a id="home" href="/studio/workspace.html#tools">‹ 战场模拟</a><b>幕间剧情</b><span id="status" role="status"></span>
-<button id="load">导入剧情</button><button id="export">导出剧情</button><button class="primary" id="try">预览当前节点</button></header>
+<button id="load">打开剧本</button><button id="export">导出剧情</button><button id="publish">保存到系列</button><a href="?reader=1">剧情播放器</a><button class="primary" id="try">预览当前节点</button></header>
 <section class="layout">
-<aside><input id="title" aria-label="篇名" maxlength="64"><nav><button id="line">＋ 台词</button><button id="battle">＋ 作战</button></nav><div id="list"></div></aside>
+<aside><input id="title" aria-label="篇名" maxlength="64"><nav><button id="line">＋ 台词</button></nav><div id="list"></div></aside>
 <section id="center"><div id="monitor" class="stage"></div>
 <div id="sample"></div>
 <nav><button id="up">上移</button><button id="down">下移</button><button id="delete">删除</button><button id="undo">撤销</button></nav>
@@ -24,7 +24,6 @@
 </fieldset>
 <label>说话位置<select id="side"><option value="">无</option><option value="left">左侧</option><option value="right">右侧</option></select></label>
 <label>音乐<select id="audio"></select></label><label>音效<select id="sfx"></select></label></div></div>
-<div id="fight" hidden><label>关卡库<select id="level"></select></label><nav><button id="refresh">刷新</button><a href="/studio/level.html" target="_blank" id="make">关卡制作器 ↗</a></nav><p>进入模拟器编队。胜利后点击「继续剧情」，失败可重试。</p></div>
 </section>
 <aside id="library"><h3>本地素材</h3>
 <label class="material-search"><span>搜索</span><input type="search" placeholder="名称或文件名" id="query"></label>
@@ -32,7 +31,16 @@
 <div id="count"></div><div id="assets"></div>
 </aside>
 </section></main>
-<main id="reader-entry" hidden><header><a id="reader-back" href="/studio/workspace.html#operations">‹ 关卡模式</a><b id="reader-title">剧情播放器</b></header><section><button id="reader-play" class="primary" hidden>播放剧情</button><button id="reader-file">导入剧情</button><p id="reader-status" role="status"></p></section></main>
+<dialog id="publish-dialog" aria-labelledby="publish-title">
+<form id="publish-form">
+ <h2 id="publish-title">保存到系列</h2>
+ <label>系列名称<input id="publish-series" required maxlength="40" list="publish-series-names" autocomplete="off"></label>
+ <datalist id="publish-series-names"></datalist>
+ <p id="publish-status" role="status"></p>
+ <nav><button type="button" id="publish-cancel">取消</button><button class="primary" type="submit">保存</button></nav>
+</form>
+</dialog>
+<main id="reader-entry" hidden><header><a id="reader-back" href="/interlude/index.html">‹ 剧情编辑器</a><b id="reader-title">剧情播放器</b></header><section><div id="reader-stories"></div><button id="reader-play" class="primary" hidden>播放剧情</button><button id="reader-file">打开剧情文件</button><p id="reader-status" role="status"></p></section></main>
 <main id="read" hidden><section class="screen"><div id="view" class="stage"></div>
 <header><button id="back">‹ 编辑器</button><b id="name"></b><button id="hide">隐藏文字</button></header></section>
 <section class="dialog"><div id="history"></div><nav><span id="counter"></span><span id="play-status" role="status"></span><button id="prev">上一句</button><button id="auto">自动</button><button id="mute">静音</button><button id="next" class="primary">下一句</button></nav></section></main>

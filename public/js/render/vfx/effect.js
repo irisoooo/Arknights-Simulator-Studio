@@ -324,6 +324,7 @@ export class Effect {
     this.matOv.clear(); this.rendOv.clear(); this.trails.clear(); this.linePts.clear();
     this.anchor[0] = this.anchor[1] = this.anchor[2] = 0;
     this.yaw = 0; this.pitch = 0; this.roll = 0; this.mirror = false; this.flipY = false; this.groundZ = 0; this.mountRot = null; this.rootRot = null;
+    this.scale = 1;
     this.time = 0;
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.linger = 0; this.started = false; this.track = null; this.hidden = false; this.pausedBy = false; this.owner = null;
@@ -345,6 +346,7 @@ export class Effect {
   /** Place the effect (see the header). */
   place(o) {
     if (o.pos) { this.anchor[0] = o.pos[0]; this.anchor[1] = o.pos[1]; this.anchor[2] = o.pos[2]; }
+    if (Number.isFinite(o.scale) && o.scale > 0) this.scale = o.scale;
     if (typeof o.yaw === 'number') this.yaw = o.yaw;
     if (typeof o.pitch === 'number') this.pitch = o.pitch;
     if (typeof o.roll === 'number') this.roll = o.roll;
@@ -594,6 +596,7 @@ export class Effect {
       // parents to the projectile and resets), not the prefab's own; an effect placed at a map position keeps it
       // (Effect._InitLocation sets only the position)
       if (i === 0) {
+        for (let axis = 0; axis < 3; axis++) _s3[axis] *= this.scale;
         const r = this.rootRot;
         if (r) { _q[0] = r[0]; _q[1] = r[1]; _q[2] = r[2]; _q[3] = r[3]; } else if (def.proj) { _q[0] = 0; _q[1] = 0; _q[2] = 0; _q[3] = 1; }
       }

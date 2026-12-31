@@ -142,7 +142,7 @@ import { fxForm } from '../../../shared/protocol.js';
 import { Camera, presetCamera, lerpCamera, easeInOutCubic, pickTile, normRect } from './projection.js';
 import { SnapshotBuffer, frameTime } from './interp.js';
 import { TileField } from './tiles.js';
-import { UnitView, ItemView, DeviceView, FORMS, syncView } from './units.js';
+import { UnitView, ItemView, DeviceView, FORMS, syncView, groundZ } from './units.js';
 import { FxSystem, ensureDamageFonts, projSpeed } from './fx.js';
 import { OfficialFx } from './vfx/system.js';
 import { FxWiring } from './vfx/wiring.js';
@@ -350,7 +350,10 @@ export async function createFieldView(host, options = {}) {
   // dead units for DIE_ANIM_TIME), which must not bring the view back; a spawn / deploy / live sample clears it
   const gone = new Set();
   const woundUp = new WeakSet(); // atk event tuples whose attack wind-up already started
+  const castWindUp = new WeakSet();
+  const nativeCastWindUp = new WeakMap();
   const interp = new SnapshotBuffer({ delay: 0.1, rate: 2 });
+  const displaySp = id => interp.recoverySp(id, opts.playbackTime?.());
   const sample = new Map();
   const meleePending = new Map(); // target id → { src, t }
   const consumedIds = new Set();  // battle ids used up by their own effect (fx `consumed`): no death particles
@@ -394,7 +397,7 @@ export async function createFieldView(host, options = {}) {
     // 设置「显示其他玩家的皮肤」 (docs/SKINS.md): whose pieces count as this player's. Held here rather than read per
     // frame, because it is a preference of the page (ui/fieldHost.js passes the settings it already subscribes to).
     myPlayerId: typeof opts.myPlayerId === 'string' ? opts.myPlayerId : null,
-    cam: () => cam, heightAt,
+    cam: () => cam, heightAt, displaySp,
     animRate: () => (!opts.playbackTime && mode === 'battle' ? interp.rate : 1),
     timeScale: () => (opts.playbackTime ? 1 : mode === 'battle' ? interp.rate : 1),
     // (a chess fighting as its 补位 stand-in — `standInFor` — reads the stand-in's record: its attack interval)
@@ -457,6 +460,7 @@ export async function createFieldView(host, options = {}) {
     },
     // the unit's data record (its skill: render/vfx/skills.js resolves the official skill and its plan from it)
     record: (info) => (info ? ctx.lookupDef(info) : null),
+    path: id => interp.fxPath(id),
     // a battle view by id (the skill effects a kit fx stands for may land on its target)
     view: (id) => views.get(id) || null,
   });
@@ -472,10 +476,37 @@ export async function createFieldView(host, options = {}) {
   setupCleanup.push(() => pluginFx.destroy());
   let ofxPrevT = null;        // renderT of the last effects step (the battle clock)
   /** The tier the effects run at now: the setting (auto: 精简 on touch devices) while the 3D board draws. */
+  let battleFxReady = Promise.resolve();
+  let initialFxUnits = [];
   function syncOfficialFx() {
     ofx.setTier(board3d ? resolveOfficialFx(settings.officialFx, ofx.available) : 'off');
   }
-  ofx.init().then((ok) => { if (!destroyed && ok) { syncOfficialFx(); wiring.ready(); } }, () => {});
+  function prepareOfficialIndex(initialized = ofx.init()) {
+    return initialized.then((ok) => {
+      if (destroyed || !ok) return false;
+      syncOfficialFx();
+      return wiring.ready();
+    }).catch(() => false);
+  }
+  let officialIndexReady = prepareOfficialIndex();
+
+  function playOfficialFx(v, play, fallback) {
+    if (ofx.active && wiring.idx) {
+      const drawn = play();
+      if (!drawn) fallback?.();
+      return drawn;
+    }
+    if (!board3d || ofx.unsupported || resolveOfficialFx(settings.officialFx, true) === 'off') {
+      fallback?.();
+      return;
+    }
+    const entered = battleMeta;
+    officialIndexReady.then((ready) => {
+      if (destroyed || entered !== battleMeta || v?.destroyed || v?.alive === false) return;
+      if (!ready || !ofx.active || !play()) fallback?.();
+    }).catch(err => console.warn('[render] delayed fx failed', v?.id, err));
+    return true;
+  }
   // battle devices (crates / turrets as sim units): the official crate mesh in the 3D scene, else a Pixi box
   ctx.createBox = (spec) => switchableBox({ board: () => board3d, pixi: () => tiles.createBox(), spec });
   const impostors = new ImpostorAtlas(app.renderer);
@@ -491,6 +522,7 @@ export async function createFieldView(host, options = {}) {
 
   // ---- 3D board layer (render/board3d, DESIGN §15) -----------------------------------------------------------
   let board3d = null;          // BoardScene while the 3D board is on
+  let editorLighting = !!opts.editorLighting;
   let board3dCanvas = null;
   let board3dError = null;
   // lost-context recovery: the THREE module + art pack of the last 3D board, the pending retry, failures so far
@@ -520,6 +552,7 @@ export async function createFieldView(host, options = {}) {
       const sz = size();
       b.resize(sz.width, sz.height, boardDpr());
       board3d = b;
+      if (editorLighting) b.setEditorLighting(true);
       tiles.setExternal(true);
       backdrop.visible = false;
       b.setArea(boardAreaOverride || boardArea(viewKind(camKind, camOpts)));
@@ -1643,10 +1676,15 @@ export async function createFieldView(host, options = {}) {
     for (const u of Array.isArray(meta.units) ? meta.units : []) applyInfo(u);
     // the official effects of this battle's units load now (the prep → battle switch), the board's heights for their
     // depth-tested materials
-    if (ofx.active && !battleMeta.prep) {
+    initialFxUnits = [...infos.values(), ...(Array.isArray(meta.preloadFx) ? meta.preloadFx : [])];
+    const entered = battleMeta;
+    battleFxReady = entered.prep ? Promise.resolve() : ofx.init().then(() => {
+      if (destroyed || entered !== battleMeta) return;
+      syncOfficialFx();
+      if (!ofx.active) return;
       ofx.setGround(heightAt, stageRec?.id ?? null);
-      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info }))).catch(() => {});
-    }
+      return wiring.begin(initialFxUnits.map((info) => ({ id: info.id, info })));
+    }).catch(() => {});
     return true;
   }
 
@@ -1742,7 +1780,8 @@ export async function createFieldView(host, options = {}) {
     if (v.setItems && battleMeta?.prep && Array.isArray(info.items) && info.items.length) {
       v.setItems(info.items.map((it) => { const r = data.item(it); return assets.itemIcon ? assets.itemIcon(r ? { trapId: r.trapId, iconId: r.iconId } : it) : null; }));
     }
-    v.setWorld(info.x, info.y, 0);
+    const z = info.side === 'enemy' && info.kind !== 'device' ? 0 : groundZ(ctx, info.x, info.y);
+    v.setWorld(info.x, info.y, z);
     v._seen = false;
     v._born = performance.now();
     views.set(id, v);
@@ -1770,11 +1809,19 @@ export async function createFieldView(host, options = {}) {
       if (!Array.isArray(e) || e[0] !== 'spawn') continue;
       const info = applyInfo(e[1]);
       if (info && views.get(info.id)?._unknown) dropView(info.id);
-      if (info && ofx.active) (fresh || (fresh = [])).push({ id: info.id, info });
+      if (info) (fresh || (fresh = [])).push({ id: info.id, info });
     }
     // the official effects of units joining the battle load ahead of their first attack (render/vfx/wiring.js more)
-    if (fresh) wiring.more(fresh);
+    if (fresh) preloadBattleEffects(fresh.map(({info}) => info));
     return interp.pushEvents(list, performance.now() / 1000, t);
+  }
+
+  function preloadBattleEffects(units, urgent = false) {
+    if (!units) return battleFxReady;
+    const entered = battleMeta;
+    return ofx.init().then(() => {
+      if (!destroyed && entered === battleMeta && ofx.active) return wiring.more(units.map(info => ({ id: info.id, info })), urgent);
+    }).catch(() => {});
   }
 
   // attack wind-ups: an 'atk' still queued in the buffer starts its Spine clip early enough for the strike frame to
@@ -1798,25 +1845,25 @@ export async function createFieldView(host, options = {}) {
       // the official cast effects that start with the cast play with the clip (render/vfx/wiring.js castStart)
       const a = v.actor;
       const skillOn = upSkill.has(e[1]) ? upSkill.get(e[1]) : undefined;
-      wiring.castStart(v, views.get(e[2]), e[3], a ? { skip: a.windSkip || 0, left: a.windCastLeft || 0, skillOn } : { skillOn });
+      if (wiring.castStart(v, views.get(e[2]), e[3], a ? { skip: a.windSkip || 0, left: a.windCastLeft || 0, skillOn } : { skillOn })) castWindUp.add(e);
     }
   }
 
-  const EVS = [];
+  const EVS = [], EVENT_TIMES = [];
   /** State events handed out more than 1.5 game s late (a stall, a hidden tab, a field entered late) → how late. */
   const LATE = new Map();
   const preparedRelease = new Map();
   function processEvents(renderT) {
     preparedRelease.clear();
-    EVS.length = 0;
+    EVS.length = EVENT_TIMES.length = 0;
     LATE.clear();
-    interp.takeEvents(renderT, EVS, renderT - 1.5, LATE);
-    for (const e of EVS) {
-      try { handleEvent(e, renderT); } catch (err) { if (!handleEvent.warned) { handleEvent.warned = true; console.warn('[render] event failed', e, err); } }
+    interp.takeEvents(renderT, EVS, renderT - 1.5, LATE, EVENT_TIMES);
+    for (const [i, e] of EVS.entries()) {
+      try { handleEvent(e, renderT, EVENT_TIMES[i]); } catch (err) { if (!handleEvent.warned) { handleEvent.warned = true; console.warn('[render] event failed', e, err); } }
     }
   }
 
-  function handleEvent(e, now) {
+  function handleEvent(e, now, eventTime = now) {
     switch (e[0]) {
       case 'spawn': {
         const info = applyInfo(e[1]);
@@ -1825,7 +1872,7 @@ export async function createFieldView(host, options = {}) {
         const v = battleView(info.id);
         if (v && info.side === 'enemy' && renderT0Battle != null && now - renderT0Battle > 0.2) fx.ring(info.x, info.y, 0, 0.1, 0.7, 0xff5a4a, 0.4);
         // an enemy's or a summon's deploy talents (render/vfx/talentfx.js: auras, birth effects — once per life)
-        if (v) wiring.spawned(v);
+        if (v) playOfficialFx(v, () => wiring.spawned(v));
         break;
       }
       case 'deploy': {
@@ -1833,7 +1880,7 @@ export async function createFieldView(host, options = {}) {
         const v = battleView(e[1]);
         if (v) {
           v.onDeploy?.();
-          if (!e[2]?.quiet && v.info?.kind !== 'device' && !wiring.deploy(v)) fx.deploy(v);
+          if (!e[2]?.quiet && v.info?.kind !== 'device') playOfficialFx(v, () => wiring.deploy(v), () => fx.deploy(v));
         }
         break;
       }
@@ -1841,9 +1888,13 @@ export async function createFieldView(host, options = {}) {
         const src = views.get(e[1]) || battleView(e[1]);
         const tgt = views.get(e[2]) || battleView(e[2]);
         const lead = e[4].releaseAt - now;
-        if (lead > 0 && src?.windUp?.(lead, e[3], { target: tgt, interval: e[4].interval })) {
-          const a = src.actor;
-          wiring.castStart(src, tgt, e[3], { skip: a.windSkip || 0, left: a.windCastLeft || 0 });
+        if (src && lead > 0) {
+          const posed = src.windUp?.(lead, e[3], { target: tgt, interval: e[4].interval });
+          const a = posed ? src.actor : null;
+          const skillOn = e[4].skillAttack;
+          if (wiring.castStart(src, tgt, e[3], { skip: a?.windSkip || 0, left: a?.windCastLeft || lead, skillOn })) {
+            nativeCastWindUp.set(src, { releaseAt: e[4].releaseAt, skillOn });
+          }
         }
         break;
       }
@@ -1852,7 +1903,13 @@ export async function createFieldView(host, options = {}) {
         const tgt = views.get(e[2]) || battleView(e[2]);
         // chain / chainHeal bounces: the "source" is the previous target of the bounce, not an attacker
         const native = e[4]?.nativeRelease;
-        if (src && native && !e[4].extraTarget) preparedRelease.set(src.id, !!src.actor?.wound);
+        if (src && native && !e[4].extraTarget) {
+          const cast = nativeCastWindUp.get(src);
+          const matched = !!cast && Math.abs(cast.releaseAt - eventTime) < 0.05
+            && (cast.skillOn == null || cast.skillOn === e[4].skillAttack);
+          preparedRelease.set(src.id, matched);
+          nativeCastWindUp.delete(src);
+        }
         if (src && !e[4]?.extraTarget && !CHAIN_KINDS.has(e[3])) src.onAttack?.(tgt, now, e[3], native);
         if (e[3] === 'none' || !e[3]) {
           if (tgt && src) meleePending.set(tgt.id, { src, expires: now + (e[4]?.wind || 0) + 0.35 });
@@ -1861,14 +1918,20 @@ export async function createFieldView(host, options = {}) {
         // the unit's official attack (casts, projectile, melee hits — render/vfx/wiring.js) or a chain's bounce (the line of
         // the official shot that opened the chain: wiring.chain), else the procedural one
         const custom = !CHAIN_KINDS.has(e[3]) && pluginFx.attack(src, tgt, e[3]);
-        const drew = custom || !!src && (CHAIN_KINDS.has(e[3]) ? wiring.chain(src, tgt, e[3], now) : wiring.attack(src, tgt, e[3], now, native ? preparedRelease.get(src.id) : woundUp.has(e)));
-        if (!drew) fx.attack(src, tgt, e[3]);
+        if (custom) break;
+        const castPrepared = native ? preparedRelease.get(src?.id) && !e[4].extraTarget : castWindUp.has(e);
+        playOfficialFx(src, () => !!src && !tgt?.destroyed && (CHAIN_KINDS.has(e[3]) ? wiring.chain(src, tgt, e[3], eventTime) : wiring.attack(src, tgt, e[3], eventTime, castPrepared,
+          e[4]?.attackId ?? eventTime, native ? e[4].skillAttack : undefined)), () => {
+          if (tgt?.destroyed) return;
+          ofx.trace?.('fallback', 'attack', e[3], src);
+          fx.attack(src, tgt, e[3]);
+        });
         break;
       }
       case 'shot': {
         const src = views.get(e[1]) || battleView(e[1]);
         const tgt = views.get(e[2]) || battleView(e[2]);
-        if (!src || !wiring.attack(src, tgt, e[3], now, true)) fx.attack(src, tgt, e[3]);
+        playOfficialFx(src, () => !!src && !tgt?.destroyed && wiring.attack(src, tgt, e[3], eventTime, true), () => { if (!tgt?.destroyed) fx.attack(src, tgt, e[3]); });
         break;
       }
       case 'dmg': {
@@ -1879,21 +1942,27 @@ export async function createFieldView(host, options = {}) {
         let src = null;
         if (m && now < m.expires) { src = m.src; meleePending.delete(v.id); fx._slashAt = src.id; }
         // an official hit drawn for this damage replaces the procedural spark / slash (the numbers stay)
-        const official = pluginFx.hit(src, v) || wiring.damage(v, e[3], src, now);
+        const official = pluginFx.hit(src, v) || playOfficialFx(v, () => wiring.damage(v, e[3], src, eventTime, e[5]));
         fx.damage(v, amt, e[3], src, e[4], official ? NO_SPARK : undefined);
         break;
       }
-      case 'heal': { const v = views.get(e[1]); if (v) fx.heal(v, Number(e[2]) || 0, wiring.heal(v, now) ? NO_SPARK : undefined); break; }
+      case 'heal': { const v = views.get(e[1]); if (v) fx.heal(v, Number(e[2]) || 0, playOfficialFx(v, () => wiring.heal(v, eventTime)) ? NO_SPARK : undefined); break; }
       // the skill's official effects (render/vfx/skillfx.js: start / range / loop on, end off) stand for the procedural
       // activation burst and aura when the official layer shows the skill
       case 'skill': {
-        const v = views.get(e[1]);
-        if (v) { const custom = pluginFx.skill(v, !!e[2]); v.setSkill?.(!!e[2]); if ((!wiring.skill(v, !!e[2]) && !custom) || !e[2]) fx.skill(v, !!e[2]); }
+        const v = views.get(e[1]) || battleView(e[1]);
+        if (v) {
+          const on = !!e[2];
+          const custom = pluginFx.skill(v, on);
+          v.setSkill?.(on);
+          playOfficialFx(v, () => wiring.skill(v, on), () => { if (!custom && on) fx.skill(v, true); });
+          if (!on) fx.skill(v, false);
+        }
         break;
       }
       // the skill slot an enemy ability casts (PR #275): the view swaps to that slot's clip (a multi-skill boss's Skill_01..04)
       // (and its official skill effects: render/vfx/skillfx.js cast — index v2 has the enemies' skills)
-      case 'cast': { const v = views.get(e[1]); if (v) { v.setSkillSlot?.(e[2] | 0); wiring.enemyCast(v, e[2] | 0, Number(e[3]) || 0); } break; }
+      case 'cast': { const v = views.get(e[1]) || battleView(e[1]); if (v) { v.setSkillSlot?.(e[2] | 0); playOfficialFx(v, () => wiring.enemyCast(v, e[2] | 0, Number(e[3]) || 0)); } break; }
       case 'die': {
         const v = views.get(e[1]);
         const used = consumedIds.delete(e[1]);
@@ -1920,7 +1989,7 @@ export async function createFieldView(host, options = {}) {
         if (e[2] !== 0) fx.leak();
         break;
       }
-      case 'status': { const v = views.get(e[1]); if (v) { v.onStatus?.(e[2], !!e[3]); wiring.status(v, e[2], !!e[3]); } break; }
+      case 'status': { const v = views.get(e[1]) || battleView(e[1]); if (v) { v.onStatus?.(e[2], !!e[3]); wiring.status(v, e[2], !!e[3]); } break; }
       case 'fx': {
         if (e[1] === 'attackWindup') {
           const v = views.get(e[4]?.id) || battleView(e[4]?.id);
@@ -1964,10 +2033,21 @@ export async function createFieldView(host, options = {}) {
           // the unit's attack mode from now on and its talents' 重生 rows (render/vfx/wiring.js form, talentfx.js)
           if (fv) officialForm = wiring.form(fv, form, x);
         }
+        if (e[4]?.cue) {
+          for (const id of [e[4].id, e[4].target, e[4].origin]) if (id != null) battleView(id);
+        }
         // a kit fx the official skill / talent effects stand for (render/vfx/skillfx.js, talentfx.js) is not drawn procedurally
         const custom = !(late > 0) && pluginFx.simFx(e[1], Number(e[2]), Number(e[3]), e[4]);
-        const official = !(late > 0) && wiring.simFx(e[1], Number(e[2]), Number(e[3]), e[4]);
-        if (!(late > 0) && !official && !officialForm && !custom) fx.simFx(e[1], Number(e[2]), Number(e[3]), e[4]);
+        if (!(late > 0)) {
+          const owner = views.get(e[4]?.id);
+          const play = () => wiring.simFx(e[1], Number(e[2]), Number(e[3]), e[4]);
+          const fallback = () => {
+            if (officialForm || custom) return;
+            ofx.trace?.('fallback', e[1], 'kit', owner);
+            fx.simFx(e[1], Number(e[2]), Number(e[3]), e[4]);
+          };
+          playOfficialFx(owner, play, fallback);
+        }
         break;
       }
       case 'layer': {
@@ -2271,7 +2351,7 @@ export async function createFieldView(host, options = {}) {
     if (pluginFx.source !== assets.manifest?.fx) {
       pluginFx.refresh(); ofx.clear(); wiring.clear(); wiring.idx = null;
       ofx.pool.clear(); ofx.warmQueue.length = 0; ofx.glr?.dropTextures();
-      ofx.lib.reloadPlugins().then(() => { if (!destroyed) { syncOfficialFx(); wiring.ready(); } });
+      officialIndexReady = prepareOfficialIndex(ofx.lib.reloadPlugins());
     }
     if (mode === 'prep' && lastPrep) setPrep(lastPrep.ps, lastPrep.o);
     for (const v of views.values()) v.retryAssets?.();
@@ -2300,6 +2380,10 @@ export async function createFieldView(host, options = {}) {
     setMe,
     setSkins,
     setCamera,
+    setEditorLighting(enabled) {
+      editorLighting = !!enabled;
+      board3d?.setEditorLighting(editorLighting);
+    },
     /**
      * 关卡模拟器：把 3D 棋盘的建造区域锁成给定矩形数组（`[{r0,r1,c0,c1}]`，闭区间），传 null 还原成
      * 「按相机视图推导」。上游按阶段只建自己那半场（layout.js AREAS），沙盒的自绘地图不认这个划分：
@@ -2484,7 +2568,11 @@ export async function createFieldView(host, options = {}) {
         refreshSkins();
       }
       if (s.quality === 'high' || s.quality === 'medium' || s.quality === 'low') settings.quality = s.quality;
-      if (typeof s.officialFx === 'string' && s.officialFx !== settings.officialFx) { settings.officialFx = s.officialFx; syncOfficialFx(); }
+      if (typeof s.officialFx === 'string' && s.officialFx !== settings.officialFx) {
+        settings.officialFx = s.officialFx;
+        syncOfficialFx();
+        if (ofx.active) preloadBattleEffects([...initialFxUnits, ...infos.values()]);
+      }
       if (q !== settings.quality) { board3d?.setQuality?.(settings.quality); resize(); }
     },
     resize,
@@ -2530,6 +2618,8 @@ export async function createFieldView(host, options = {}) {
       try { app.destroy(true, { children: true, texture: false, baseTexture: false }); } catch { /* ignore */ }
       canvas.remove();
     },
+    preloadBattleEffects,
+    displaySp,
     stats() {
       return {
         fps: Math.round(fps * 10) / 10, frameMs: Math.round(frameMs * 100) / 100, cpuMs: Math.round(cpuMs * 100) / 100, renderMs: Math.round(renderMs * 100) / 100, mode, units: views.size, impostor: impInterval, impostorAtlas: { ...impostors.stats }, boardArt: !!tiles.atlas.art,
@@ -2542,6 +2632,7 @@ export async function createFieldView(host, options = {}) {
     get mode() { return mode; },
     /** Dev hooks (demo / tests). */
     debug: {
+      setBattleFxTrace: listener => ofx.setTrace(listener),
       app, get cam() { return cam; }, get board3d() { return board3d; }, tiles, views, penViews, get leader() { return leader; }, interp, fx, ofx, wiring, ctx, drag, get camKind() { return viewKind(camKind, camOpts); },
       promotions, landings, get replaying() { return !!replayTimer; },
       // picking (render/pick.js) at canvas px: the prep piece / battle view / pen view there, the ground tile under it

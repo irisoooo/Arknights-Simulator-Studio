@@ -11,6 +11,8 @@
 // (board3d/load.js, which reads the manifest only) and this art share one download — also when the manifest lists
 // the WebP copy tools/local-extract writes and the table still names the PNG.
 
+import { DESERT_IMAGE } from './board3d/atlas.js';
+
 let cached = null;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -47,8 +49,10 @@ export function loadBoardArt(assets) {
     } catch { tiles = null; }
     if (!isObj(tiles) || !isObj(tiles.materials) || !isObj(tiles.source)) return null;
     const images = {};
-    await Promise.all(Object.entries(tiles.source).map(async ([k, s]) => {
-      const url = isObj(s) && typeof s.path === 'string' && s.path ? sourceUrl(assets, s.path) : null;
+    const urls = Object.entries(tiles.source).map(([key, source]) =>
+      [key, isObj(source) && typeof source.path === 'string' && source.path ? sourceUrl(assets, source.path) : null]);
+    urls.push(['desert', assets.localUrl(...DESERT_IMAGE)]);
+    await Promise.all(urls.map(async ([k, url]) => {
       if (!url) return;
       const img = await assets.image(url).catch(() => null);
       if (img && img.width > 0) images[k] = img;

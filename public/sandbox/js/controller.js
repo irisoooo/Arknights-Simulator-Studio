@@ -1,5 +1,5 @@
 import { setTerminalState } from './terminal-shell.js';
-import { storyStageUrl } from '/interlude/bridge.js';
+import { seriesStageUrl } from './series-stage.js';
 // public/sandbox/js/main.js — 关卡模拟器（/studio/console.html 的入口）。
 //
 // 页面在浏览器里直接跑引擎（/sim/ 与 /data/ 都是静态挂载），不连服务器、不要工作台密钥：
@@ -28,7 +28,7 @@ import { useAssets } from './asset-urls.js';
 import { ROWS, COLS, TERRAIN, DEFAULT_RECT, defaultStage, paintTile, setRect, normRect, mapDigest, gatesOf, routesOf } from './battlefield.js';
 import { isAvailable } from './roster.js';
 import { levelBalanceOverrides } from './balance-pages.js';
-import { ENEMIES, PINNED_MODS } from './spawn-catalog.js';
+import { ENEMIES } from './spawn-catalog.js';
 import { createEnemyPlacement } from './enemy-placement.js';
 import { createTerrainBrush } from './terrain-brush.js';
 import { SPEEDS, MAX_SQUAD, createSandboxState, useLevelSpawns } from './state.js';
@@ -37,7 +37,7 @@ import { createCatalog } from './operator-catalog.js';
 import { createUnitModels } from './panel-models.js';
 import { buildBattle, startRunner, unitAt, deploymentError, deployOperator, placeSandboxEnemy, removeSandboxEnemy } from './battle-session.js';
 import { session } from './session.js';
-import { view, rebuildField, presentFrame, setSelectionFocus, paintBattleFeedback, displayedDp } from './field-view.js';
+import { view, rebuildField, warmBattleUnitAssets, warmEnemyAssets, prepareDeploymentAssets, presentFrame, setSelectionFocus, paintBattleFeedback, displayedDp } from './field-view.js';
 import { saveLocal as saveLocalState, loadLocal as loadLocalState, serializeSandbox } from './save.js';
 import { openSaveManager } from './ui/save-manager.js';
 import { activeSaveSlot, selectSaveSlot, quickSaveSandbox } from './save-slots.js';
@@ -125,7 +125,7 @@ async function resetBattle({ paused = !session.driver()?.playing, resetSession =
   state.ui.popOpen = false;
   hud.setSelMark(refs, null);
   renderHand();
-  if (!await rebuildField({ canvas: refs.canvas, assets, stage: state.document.stage, settings: preferences, onTileClick, onPieceClick })) return;
+  if (!await rebuildField({ canvas: refs.canvas, assets, level: levelRun?.level, spawns: state.document.spawns || [], stage: state.document.stage, settings: preferences, onTileClick, onPieceClick })) return;
   warmDeploymentModels();
   deploymentTilesSig = '';
   applyTileOnly();          // 重建战场后恢复“只认格子”的放置模式
@@ -200,13 +200,14 @@ function onPieceClick(hit) {
 
 /* ---- 放置：手牌 → 格子 → 官方四向轮盘 → 落地 ---- */
 
-let wheelProps = null;
+let wheelProps = null, pendingDeployment = null;
 const WheelHost = () => (wheelProps ? html`<${FacingWheel} ...${wheelProps} />` : null);
 const paintWheel = () => mountPreact(html`<${WheelHost} />`, refs.wheelHost);
 
 function closeWheel() { handDeployment?.cancel(); wheelProps = null; paintWheel(); }
 
 function cancelDeployment() {
+  pendingDeployment = null;
   closeWheel();
   state.ui.active = null;
   state.ui.popOpen = false;
@@ -218,17 +219,28 @@ function selectCard(id) {
   const def = deploymentRecord(id);
   if (!def) return;
   if (state.ui.place) setPlace(null);
+  pendingDeployment = null;
   state.ui.tool = null;
   state.ui.active = id;
   state.ui.popOpen = !levelRun;
   if (state.ui.selectedUid != null) clearSelection({ keepHand: true });
   state.ui.skillIndex = Math.min(state.document.skillSelections[id] ?? def.skill?.index ?? 0, Math.max(0, (def.skills?.length || 1) - 1));
+  void warmBattleUnitAssets(deploymentInfo(id, def, state.ui.skillIndex));
   applyTileOnly();
   renderHand();
   if (!def.tokenId) audio.voice(def.assets?.voice || def.charId, 'select');
 }
 
 function setupHandDeployment() {
+  // An unaffordable card can be inspected. A tap anywhere on the battlefield dismisses it, even off-grid.
+  refs.canvas.addEventListener('pointerdown', e => {
+    if (!levelRun || !state.ui.active) return;
+    const card = session.handRecord(state.ui.active);
+    if (!card || !session.handStatus(card)) return;
+    e.stopPropagation();
+    cancelDeployment();
+    syncHud(true);
+  }, true);
   handDeployment = createHandDeployment({
     hand: refs.hand, canvas: refs.canvas,
     getView: () => view,
@@ -260,8 +272,15 @@ function deploymentModel(def) {
 }
 
 function warmDeploymentModels(cards = state.document.squad) {
-  const models = new Set(cards.map(deploymentRecord).filter(Boolean).map(deploymentModel));
+  const models = new Set();
   const cache = assets.spine;
+  for (const id of cards) {
+    const def = deploymentRecord(id);
+    if (!def) continue;
+    const info = deploymentInfo(id, def, state.document.skillSelections[id] ?? def.skill?.index ?? 0);
+    models.add(info.spine);
+    void warmBattleUnitAssets(info, false);
+  }
   for (const id of models) {
     if (!id) continue;
     for (const back of [false, true]) {
@@ -272,22 +291,29 @@ function warmDeploymentModels(cards = state.document.squad) {
   }
 }
 
+function deploymentInfo(id, def, skillIndex) {
+  return { side: 'ally', kind: def.tokenId ? 'token' : 'op', defId: def.tokenId || def.chessId || id,
+    spine: deploymentModel(def), voice: def.assets?.voice || def.charId, skillIndex,
+    moduleId: levelRun?.moduleSelections[id] ?? def.module?.id };
+}
+
 function deploymentPreview(id, row, col, dir = 'RIGHT') {
-  const def = deploymentRecord(id);
-  return { id, row, col, dir: dir || 'RIGHT', info: { side: 'ally', kind: def.tokenId ? 'token' : 'op',
-    defId: def.tokenId || def.chessId || id, spine: deploymentModel(def), skillIndex: state.ui.skillIndex } };
+  return { id, row, col, dir: dir || 'RIGHT', info: deploymentInfo(id, deploymentRecord(id), state.ui.skillIndex) };
 }
 
 function openWheel(row, col) {
-  if (!session.alive() || !state.ui.active || (levelRun && session.finished())) return false;
+  if (!session.alive() || !state.ui.active || pendingDeployment || (levelRun && session.finished())) return false;
   const id = state.ui.active;
   const def = deploymentRecord(id);
   const error = deploymentError(def, row, col, state.ui.payDp);
-  if (error) { warn(error, true); return false; }
+  if (error) {
+    if (levelRun && (error === '部署费用不足' || (def?.handCardId && session.handStatus(session.handRecord(id))))) cancelDeployment();
+    warn(error, true);
+    return false;
+  }
   if (session.handRecord(id) && !session.handRequiresFacing(id)) {
     const owner = session.handRecord(id).owner;
-    deployOp(row, col, owner?.dir || 'RIGHT');
-    cancelDeployment();
+    void commitDeployment(row, col, owner?.dir || 'RIGHT');
     return true;
   }
 
@@ -299,7 +325,7 @@ function openWheel(row, col) {
     grid: def.rangeGrid || rangeGridOf(id),
     name: String(def.name || id),
     onPreview: (dir) => view.setDeploymentPreview(deploymentPreview(id, row, col, dir)),
-    onCommit: (dir) => { closeWheel(); deployOp(row, col, dir); cancelDeployment(); },
+    onCommit: (dir) => { closeWheel(); void commitDeployment(row, col, dir); },
     onCancel: cancelDeployment,
   };
   view.setDeploymentPreview(deploymentPreview(id, row, col));
@@ -308,22 +334,40 @@ function openWheel(row, col) {
   return true;
 }
 
-function deployOp(row, col, dir) {
+async function commitDeployment(row, col, dir) {
+  if (pendingDeployment) return;
   const id = state.ui.active, def = deploymentRecord(id);
   if (!def) return warn('数据里没有这个干员', true);
   const maxSkill = Math.max(0, (Array.isArray(def.skills) ? def.skills.length : 1) - 1);
   const skillIndex = Math.min(state.ui.skillIndex, maxSkill);
+  const request = pendingDeployment = {};
+  const field = view;
+  try {
+    await prepareDeploymentAssets(deploymentInfo(id, def, skillIndex));
+    if (pendingDeployment !== request || view !== field || state.ui.active !== id || state.ui.skillIndex !== skillIndex
+      || (levelRun && session.finished())) return;
+    deployOp(row, col, dir, id, def, skillIndex);
+  } catch (err) {
+    reportSoftError('部署', err);
+  } finally {
+    if (pendingDeployment === request) pendingDeployment = null;
+  }
+}
+
+function deployOp(row, col, dir, id, def, skillIndex) {
   const result = deployOperator({ chessId: id, row, col, dir, skillIndex, moduleId: levelRun ? levelRun.moduleSelections[id] : def.module?.id }, def, state.ui.payDp);
-  if (result.error) return warn(result.error, true);
+  if (result.error) {
+    if (levelRun) cancelDeployment();
+    return warn(result.error, true);
+  }
   const { uid, cost } = result;
-  session.driver()?.refresh();
+  session.driver()?.refresh({ showDeployment: true });
   if (result.unit?.kind === 'op' && !result.transient) {
     state.document.operators = state.document.operators.filter((o) => o.uid !== uid && (o.row !== row || o.col !== col));
     state.document.operators.push({ uid, chessId: result.unit.defId, row, col, dir, skillIndex });
     state.document.skillSelections[id] = skillIndex;
   }
   saveLocal();
-  sfxBattle('deploy', { unitKey: `deploy:${uid}` });
   // 放下之后不自动选中：手牌也一起清空，免得下一格空地又被当成「再放一个」弹出朝向轮盘。
   // 点选后显示左侧详情与场上操作按钮。
   state.ui.selectedUid = null;
@@ -402,10 +446,17 @@ function activateSkill() {
   if (u.defId.includes('mlyss_wtrman') && u.ownerUnit?.skill?.active) return warn('缪尔赛思技能期间，流形不能开启复制', true);
   const text = String(u.def.skill?.description || u.def.skill?.desc || u.def.raw?.skills?.[u.skill.index]?.desc || '');
   if (u.skill.active && (/可随时停止|可主动关闭|手动停止/.test(text) || u.defId.includes('mlyss_wtrman'))) {
-    u.skill.stop(); syncHud(true); return;
+    u.skill.stop();
+    session.driver()?.refresh();
+    syncHud(true);
+    return;
   }
-  if (u.skill.activate('manual')) { clearSelection(); return warn(`${u.name ?? u.defId} 开技能`); }
-  if (!levelRun && u.skill.activate('manual', { free: true })) { clearSelection(); return warn(`${u.name ?? u.defId} 强制开技能（忽略技力）`); }
+  if (u.skill.activate('manual')) { session.driver()?.refresh(); clearSelection(); return warn(`${u.name ?? u.defId} 开技能`); }
+  if (!levelRun && u.skill.activate('manual', { free: true })) {
+    session.driver()?.refresh();
+    clearSelection();
+    return warn(`${u.name ?? u.defId} 强制开技能（忽略技力）`);
+  }
   warn('技能开不出来（已在进行中或已失效）', true);
 }
 
@@ -517,7 +568,7 @@ function setupEnemyPlacement() {
       removeEnemy: (enemy) => removeSandboxEnemy(state.document, enemy),
       saveLocal,
     },
-    { ENEMIES, PINNED_MODS, gatesOf },
+    { ENEMIES, gatesOf },
   );
   return placement;
 }
@@ -653,6 +704,7 @@ function positionSelectionActions() {
   panel.style.setProperty('--selection-radius', `${radius}px`);
   // One projective plane for the frame, buttons, icons and SP strip, parallel to this tile's ground.
   panel.firstElementChild.style.transform = groundPlaneTransform(view, refs.canvas, p.x, p.y);
+  hud.paintSkillCharge(panel, u.skill, view?.displaySp(u.id));
 }
 
 function sandboxCardReason(cost) {
@@ -722,7 +774,7 @@ const actions = {
   onHomeConfirm() {
     if (!levelRun) return;
     cancelDeployment();
-    window.top.location.assign(storyStageUrl(levelRun.storyId) || '/studio/play.html');
+    window.top.location.assign(seriesStageUrl(levelRun.seriesStageId) || '/studio/play.html');
   },
   onExitToggle(open) {
     if (open) { cancelDeployment(); exitWasPlaying = session.playing(); session.driver()?.pause(); }
@@ -834,9 +886,13 @@ const actions = {
     state.ui.popOpen = true;
     const maxSkill = Math.max(0, (units()[state.ui.active]?.skills?.length || 1) - 1);
     state.ui.skillIndex = Math.max(0, Math.min(i, maxSkill));
-    if (state.ui.active) state.document.skillSelections[state.ui.active] = state.ui.skillIndex;
+    if (state.ui.active) {
+      state.document.skillSelections[state.ui.active] = state.ui.skillIndex;
+      const def = deploymentRecord(state.ui.active);
+      if (def) warmBattleUnitAssets(deploymentPreview(state.ui.active, 0, 0).info);
+    }
     saveLocal();
-    renderHand();
+    syncHud(true);
     const sk = units()[state.ui.active]?.skills?.[state.ui.skillIndex];
     warn(`技能：S${state.ui.skillIndex + 1} ${sk?.name || ''}`);
   },
@@ -858,6 +914,7 @@ const actions = {
     }
     state.ui.active = id;
     state.ui.skillIndex = state.document.skillSelections[id] ?? units()[id]?.skill?.index ?? 0;
+    if (deploymentRecord(id)) warmBattleUnitAssets(deploymentPreview(id, 0, 0).info);
     applyTileOnly();                  // 选人器里点了一张 = 立刻进入「只认格子」的放置状态
     saveLocal();
     renderHand();
@@ -877,6 +934,7 @@ const actions = {
 
   onEnemy(i) {
     state.ui.enemyIndex = Math.max(0, Math.min(ENEMIES.length - 1, i));
+    warmEnemyAssets(ENEMIES[state.ui.enemyIndex]?.key);
     // 选中敌人 = 进入“点地放置”（默认钉住）；想让它走路，再点「画路线」
     if (state.ui.place == null || state.ui.place === 'tile') {
       state.ui.place = 'tile';
@@ -978,7 +1036,7 @@ const actions = {
   onEscape() {
     if (state.ui.routePop != null) { state.ui.routePop = null; renderDrawer(true); return; }
     if (state.ui.place) { setPlace(null); return; }
-    if (state.ui.active) { actions.onCard(state.ui.active); return; }
+    if (state.ui.active) { cancelDeployment(); return; }
     clearSelection();
   },
   onRouteWaitNum() { /* 数字框变化不立即应用，等点「应用」 */ },
@@ -1223,6 +1281,7 @@ function quickSkill() {
   if (!ok) { warn(`${u.name || u.defId} 的技力不足或条件不满足`, true); return; }
   // 技能开出去之后把选中与右侧信息面板一起收掉：快捷键是「打完就走」，
   // 不像点按钮那样需要留在面板上继续看数值。（和 activateSkill 走同一个 clearSelection，别两套逻辑）
+  session.driver()?.refresh();
   clearSelection();
   warn(`${u.name || u.defId} 开技能`);
 }

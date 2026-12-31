@@ -35,7 +35,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { SURFACES as BOARD3D } from '../public/js/render/board3d/atlas.js';
+import { SURFACES as BOARD_SURFACES } from '../public/js/render/board3d/atlas.js';
+const BOARD3D = Object.fromEntries(Object.entries(BOARD_SURFACES).filter(([, surface]) => surface.src !== 'desert'));
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);

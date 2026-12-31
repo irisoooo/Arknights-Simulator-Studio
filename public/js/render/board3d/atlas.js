@@ -7,7 +7,7 @@
 // images and writes it into public/assets/local/map/autochess/tiles.json → `board3d`, which the renderer prefers
 // (so a re-crop needs no code change); `resolveUvTable(tiles)` merges it over these defaults.
 //
-//   surface = { src: 'D' | 'common', rect: [x, y, w, h] (source px, y down), rot?: 0|90|180|270 (clockwise, of the
+//   surface = { src: 'D' | 'common' | 'desert', rect: [x, y, w, h] (source px, y down), rot?: 0|90|180|270 (clockwise, of the
 //               texture on the face), flipX?: bool, tint?: '#rrggbb' (vertex colour multiply), glow?: number }
 //
 // Atlas pieces (TX_autochessi_D 2048², 256 px per floor cell; picked by eye, validated by the crop tool): gold-framed
@@ -19,7 +19,10 @@
 export const SOURCES = Object.freeze({
   D: Object.freeze({ w: 2048, h: 2048 }),
   common: Object.freeze({ w: 1024, h: 1024 }),
+  desert: Object.freeze({ w: 2048, h: 2048 }),
 });
+
+export const DESERT_IMAGE = Object.freeze(['map/autochesssand', 'TX_AutochessSand_A']);
 
 const S = (src, rect, o = {}) => Object.freeze({ src, rect: Object.freeze(rect), ...o });
 
@@ -39,6 +42,21 @@ export const SURFACES = Object.freeze({
   slats: S('D', [1036, 480, 404, 216]),
   mech: S('D', [1088, 708, 356, 310]),
   steel: S('D', [12, 776, 196, 196]),
+  deckMarker: S('D', [1767, 1618, 156, 209]),
+  crossPlate: S('D', [1582, 1306, 242, 292]),
+  bulkhead: S('D', [1364, 1763, 370, 201]),
+  insetPanel: S('D', [1931, 1086, 111, 122]),
+  redChevron: S('D', [1139, 1671, 226, 263]),
+  desertMosaic: S('desert', [352, 62, 178, 178]),
+  desertWornMosaic: S('desert', [73, 62, 177, 179]),
+  desertStone: S('desert', [162, 581, 146, 147]),
+  desertPlanks: S('desert', [588, 928, 173, 175]),
+  desertSand: S('desert', [909, 974, 612, 612]),
+  desertRoad: S('desert', [1285, 535, 195, 198]),
+  desertRock: S('desert', [653, 1854, 179, 178]),
+  desertMoss: S('desert', [355, 798, 194, 192]),
+  desertClay: S('desert', [668, 350, 173, 171]),
+  desertArrow: S('desert', [1810, 1150, 124, 118]),
   // high ground (gold-framed plates; texture top = the tile's far edge)
   plateL: S('D', [0, 0, 256, 256]),
   plateM: S('D', [256, 0, 256, 256]),

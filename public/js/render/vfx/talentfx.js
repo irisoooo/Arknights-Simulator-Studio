@@ -75,9 +75,7 @@ export class TalentFx {
         const key = this.w.unitKeyOf(v);
         let rec = null;
         try { rec = typeof this.w.opts.record === 'function' ? this.w.opts.record(info) || null : null; } catch { rec = null; }
-        const all = key ? talentBindings(this.w.idx, key, { info, rec }) : [];
-        // (a 驭械术士's floating unit — the passive general ability beside her funnel shot — is FunnelFx's to draw)
-        const binds = all.filter((b) => (bindable(b).ok || b.when === 'attack') && !this.w.funnels?.owns(key, b));
+        const binds = this._bindings(key, info, rec);
         if (binds.length) {
           U = {
             id, key, v, binds, rec, standing: false, born: false,
@@ -96,6 +94,12 @@ export class TalentFx {
     return U;
   }
 
+  _bindings(key, info, rec) {
+    if (!key) return [];
+    return talentBindings(this.w.idx, key, { info, rec })
+      .filter(b => (bindable(b).ok || b.when === 'attack') && !this.w.funnels?.owns(key, b));
+  }
+
   // ---- playing ----------------------------------------------------------------------------------------------------
 
   _key(e, v) {
@@ -109,7 +113,7 @@ export class TalentFx {
     const k = this._key(e, v);
     if (!k) return null;
     const loop = !!o.loop;
-    const h = this.w.playOn(k, v, { follow: loop || e.hold === 'cast', loop, important: loop || e.hold === 'cast', toward: o.toward, flipFrom: o.flipFrom });
+    const h = this.w.playOn(k, v, { follow: loop || e.hold === 'cast', loop, important: loop || e.hold === 'cast' || !!o.important, toward: o.toward, flipFrom: o.flipFrom });
     if (h && !loop && (e.hold === 'cast' || e.loop)) this._later(o.holdS ?? TALENT_CAST_S, () => h.stop());
     return h;
   }
@@ -120,11 +124,11 @@ export class TalentFx {
   }
 
   /** The one-shot rows of a binding: start / range rows that are not loops, its attacks' casts (on the owner). */
-  _shots(b, v, { attacks = true } = {}) {
+  _shots(b, v, { attacks = true, important = false } = {}) {
     let drew = false;
     const rows = [...b.plan.start, ...b.plan.range].filter((e) => e.hold !== 'skill' && !isPost(e));
     if (attacks) for (const a of b.plan.attacks) rows.push(...a.cast, ...a.range);
-    for (const e of uniq(rows)) if (this._play(e, v)) drew = true;
+    for (const e of uniq(rows)) if (this._play(e, v, { important })) drew = true;
     return drew;
   }
 
@@ -192,8 +196,8 @@ export class TalentFx {
     if (!first || !this.active()) return false;
     let drew = false;
     for (const b of U.binds) {
-      if (b.when === 'deploy' && this._modeOk(U, b)) { if (this._shots(b, v)) drew = true; U.act.set(b.id, true); }
-      else if (triggerKinds(b).includes('born') && this._fire(U, b, v)) drew = true;
+      if (b.when === 'deploy' && this._modeOk(U, b)) { if (this._shots(b, v, { important: true })) drew = true; U.act.set(b.id, true); }
+      else if (triggerKinds(b).includes('born') && this._fire(U, b, v, { important: true })) drew = true;
     }
     return drew;
   }
@@ -209,8 +213,8 @@ export class TalentFx {
   }
 
   /** A triggered node casts: its rows once (held rows for a cast, loops for TRIGGER_HOLD_S). */
-  _fire(U, b, v) {
-    let drew = this._shots(b, v);
+  _fire(U, b, v, options) {
+    let drew = this._shots(b, v, options);
     for (const e of uniq(this._loopsOf(b))) {
       const h = this._play(e, v, { loop: true });
       if (h) { drew = true; this._later(TRIGGER_HOLD_S, () => h.stop()); }
@@ -245,6 +249,37 @@ export class TalentFx {
       return drew;
     }
     for (const b of U.binds) if (triggerKinds(b).includes(kind) && this._modeOk(U, b, true) && this._fire(U, b, U.v)) drew = true;
+    return drew;
+  }
+
+  /** Play a kit event through the owner's indexed talent or current mode ability. */
+  cue(extra) {
+    if (!this.active()) return false;
+    const owner = this.w.view(extra.id), target = this.w.view(extra.target);
+    if (!owner || !target) return false;
+    const { talent, ability, action, projectile } = extra.cue;
+    const unit = this.w.unitOf(owner);
+    if (!unit) return false;
+    const mode = this.w.mode(unit, owner)?.name;
+    const node = (unit.abilities || []).find(a => a.class === ability && a.modes?.includes(mode));
+    if (projectile) {
+      const key = (talent == null ? node : unit.talents?.[talent])?.projectiles?.[0];
+      const shot = key && this.w.idx.projectiles[key];
+      const origin = extra.origin == null ? owner : this.w.view(extra.origin);
+      if (!origin || !shot?.effects?.some(k => this.w.ofx.lib.has(k))) return false;
+      this.w._fly(shot, origin, target, 'bolt', this.w.ofx.time, {
+        dur: this.w._displayTime(shot, origin, target), followUp: true, later: origin !== owner,
+      });
+      return true;
+    }
+    if (!node) return false;
+    let drew = false;
+    for (const use of node.uses || []) {
+      if (use.event !== action || use.role !== 'trigger' || use.on !== 'targets') continue;
+      for (const key of use.keys || []) {
+        if (this.w.playOn(key, target, { flipFrom: owner })) drew = true;
+      }
+    }
     return drew;
   }
 
@@ -387,9 +422,10 @@ export class TalentFx {
   keys(views) {
     const out = new Set();
     for (const v of views) {
-      const U = this.of(v);
-      if (!U) continue;
-      for (const b of U.binds) for (const k of bindingKeys(b)) out.add(k);
+      const key = this.w.unitKeyOf(v), info = v.info;
+      if (!key || !info || info.kind === 'device' || info.kind === 'item') continue;
+      const rec = this.w.opts.record?.(info) ?? null;
+      for (const b of this._bindings(key, info, rec)) for (const k of bindingKeys(b)) out.add(k);
     }
     return [...out];
   }

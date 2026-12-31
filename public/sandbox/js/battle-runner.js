@@ -27,7 +27,7 @@ export function makeRunner(battle, { cap = 240, onFrame = () => {}, preview = fa
   } else capture();
   return {
     battle,
-    refresh() { capture(!playing); },
+    refresh({ showDeployment = false } = {}) { capture(!playing && !showDeployment); },
     get presentationTime() { return battle.time + remainder / 30; },
     get playing() { return playing; }, get speed() { return speed; }, get touched() { return touched; },
     play() { touched = true; if (!battle.finished) playing = true; },

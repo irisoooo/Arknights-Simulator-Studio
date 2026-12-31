@@ -1,3 +1,4 @@
+import { routeWarnings } from './route-warning.js';
 import { fieldAt, routePolyline } from './level-model.js';
 import { ROWS } from '../../sandbox/js/battlefield.js';
 const NS = 'http://www.w3.org/2000/svg';
@@ -33,7 +34,10 @@ export class LevelTracer {
       return `<polyline class="tracer-route tracer-route--future" points="${rest.map(xy).join(' ')}"/><polyline class="tracer-route" points="${walked.map(xy).join(' ')}"/>`;
     }).join('');
     // 抵达只保留选中单位的空心终点，避免所有历史漏怪堆满蓝门。
-    this.layer.innerHTML = lines + states.filter((s) => s.state === 'walking' || s.state === 'arrived' && s.spawn.id === focus).map((s) => {
+    const warnings = routeWarnings(level, t);
+    this.opts.onPreview?.(walkers, warnings);
+    const red = warnings.map(({line}) => `<polyline class="lv-route-warning" points="${line.map(xy).join(' ')}"/>`).join('');
+    this.layer.innerHTML = lines + red + states.filter((s) => s.state === 'walking' || s.state === 'arrived' && s.spawn.id === focus).map((s) => {
       const [r, c] = s.pos, name = this.opts.names?.[s.spawn.enemy] || s.spawn.enemy;
       return `<g class="tracer-unit${s.state === 'arrived' ? ' is-arrived' : ''}${s.spawn.id === focus ? ' is-on' : ''}" data-trace-id="${esc(s.spawn.id)}" transform="translate(${c + .5} ${ROWS - r - .5})"><title>${esc(name)} · ${s.spawn.at.toFixed(1)}s${s.state === 'arrived' ? ' · 已抵达' : ''}</title><circle r=".23"/><path d="M .4 0 L .14 -.12 L .14 .12 Z" transform="rotate(${-s.heading * 180 / Math.PI})"/><text y=".54">${esc(name)}</text></g>`;
     }).join('');

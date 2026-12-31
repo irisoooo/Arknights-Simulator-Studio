@@ -143,7 +143,7 @@ export function validateLevel(input, ctx = {}) {
   const rows = ctx.rows ?? 19, cols = ctx.cols ?? 21, stage = input.stage;
   keys(stage, ['rows', 'rect', 'routes', 'art'], 'level.stage');
   if (array(stage.rows, 'level.stage.rows').length !== rows) fail('level.stage.rows', `须为 ${rows} 行`);
-  stage.rows.forEach((s, i) => { if (typeof s !== 'string' || s.length !== cols || /[^rfhX#SE]/.test(s)) fail(`level.stage.rows.${i}`, `须为 ${cols} 个合法地形字符`); });
+  stage.rows.forEach((s, i) => { if (typeof s !== 'string' || s.length !== cols || /[^rfhX#SFE]/.test(s)) fail(`level.stage.rows.${i}`, `须为 ${cols} 个合法地形字符`); });
   if (Object.hasOwn(stage, 'art')) {
     const art = object(stage.art, 'level.stage.art');
     for (const [cell, material] of Object.entries(art)) {

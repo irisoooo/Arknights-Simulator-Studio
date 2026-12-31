@@ -5,9 +5,6 @@ import { ENEMY_LIBRARY } from './enemy-library.js';
 // 敌人是否移动只由投放方式决定（原地放 = 钉住，画路线 = 沿路线走），倍率不该和移动语义打架。
 // tags 为演示标签；工具箱按共用目录的 rank 分档，引擎不读取筛选字段。
 
-/** 原地放置时钉住用的倍率；只有“放原地”这条路径会用到它。 */
-export const PINNED_MODS = Object.freeze({ speedMul: 0 });
-
 const DUMMY_MODS = Object.freeze({ hpMul: 20, atkMul: 0, defMul: 0, resMul: 0 });
 
 // 只固定生命与攻防；移动由投放方式决定。

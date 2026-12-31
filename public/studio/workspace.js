@@ -1,35 +1,34 @@
 import { setTerminalState, terminalReady } from '/sandbox/js/terminal-shell.js';
-import { parseStory } from '/shared/interlude.js';
 import { LEVEL_BYTES } from '/shared/level.js';
-import { openStoryFile } from '/interlude/story-file.js';
 
 const $ = id => document.getElementById(id);
 const modes = $('workspace-modes'), operations = $('workspace-operations'), campaigns = $('campaigns');
 const seriesPanel = $('story-series'), stagePanel = $('story-stage');
-const dialog = $('story-import-dialog'), form = $('story-import-form');
-const seriesInput = $('story-import-series'), importStatus = $('story-import-status');
 const API = '/api/interlude-stories';
-const routes = { operations: '#operations', series: '#story-series/', stage: '#story-stage/' };
+const routes = { operations: '#operations', manage: '#series-manage', series: '#story-series/', stage: '#story-stage/' };
 const reorderButton = $('series-reorder'), orderStatus = $('series-order-status');
-const stageReplace = $('stage-replace'), stageList = $('series-stages');
+const stageList = $('series-stages');
 const levelDialog = $('campaign-level-dialog'), levelForm = $('campaign-level-form');
 const levelSeries = $('campaign-level-series'), levelSource = $('campaign-level-source');
 const levelFile = $('campaign-level-file'), levelStatus = $('campaign-level-status');
 const levelCancel = $('campaign-level-cancel'), levelSubmit = levelForm.querySelector('[type="submit"]');
 let importedLevel, levelDialogVersion = 0;
 let stories = null, loading, failure = '';
-let ordering = false, moving = false, updatingStory = null;
+let ordering = false, moving = false;
 
-const seriesRoute = name => routes.series + encodeURIComponent(name);
+const seriesRoute = (key, manage = false) => (manage ? routes.manage + '/' : routes.series) + encodeURIComponent(key);
 const stageRoute = id => routes.stage + encodeURIComponent(id);
+const renameDialog = $('series-rename-dialog'), renameForm = $('series-rename-form');
+const renameInput = $('series-rename-name'), renameStatus = $('series-rename-status');
+const renameCancel = $('series-rename-cancel'), renameSubmit = renameForm.querySelector('[type=submit]');
+let renamingKey;
 const decoding = value => { try { return decodeURIComponent(value); } catch { return ''; } };
 
-function storyLink(href, title, detail = '', top = false) {
+function storyLink(href, title, detail = '') {
   const link = document.createElement('a');
   const heading = document.createElement('strong');
   link.className = 'workspace-link';
   link.href = href;
-  if (top) link.target = '_top';
   heading.textContent = title;
   const arrow = document.createElement('span');
   arrow.textContent = '→'; arrow.setAttribute('aria-hidden', 'true');
@@ -45,7 +44,7 @@ function storyLink(href, title, detail = '', top = false) {
 async function request(url = API, options = {}) {
   const response = await fetch(url, { cache: 'no-store', ...options });
   const value = await response.json();
-  if (!response.ok) throw new Error(value.error || '剧情库请求失败');
+  if (!response.ok) throw new Error(value.error || '关卡系列请求失败');
   return value;
 }
 
@@ -55,7 +54,7 @@ function loadStories(refresh = false) {
     if (loading !== task) return;
     stories = value.stories; failure = '';
   }).catch(error => {
-    if (loading === task) failure = error.message || '剧情库读取失败';
+    if (loading === task) failure = error.message || '关卡系列读取失败';
   }).finally(() => {
     if (loading === task) { loading = null; render(); }
   });
@@ -66,40 +65,77 @@ function loadStories(refresh = false) {
 function groupedStories() {
   const groups = new Map();
   for (const story of stories || []) {
-    if (!groups.has(story.series)) groups.set(story.series, []);
-    groups.get(story.series).push(story);
+    if (!story.inSeries) continue;
+    if (!groups.has(story.seriesKey)) groups.set(story.seriesKey, []);
+    groups.get(story.seriesKey).push(story);
   }
   return groups;
 }
 
-function renderSeries(entries) {
+function renderSeries(entries, managing) {
   reorderButton.hidden = entries.length < 2 && !ordering;
   reorderButton.textContent = ordering ? '完成排序' : '调整顺序';
   reorderButton.setAttribute('aria-pressed', String(ordering));
   const rows = entries.map((story, i) => {
-    const link = storyLink(stageRoute(story.id), story.title, story.battles.length ? story.battles.length + ' 场作战' : '剧情');
-    if (!ordering) return link;
+    const detail = story.battles.length > 1 ? story.battles.length + ' 场作战' : story.battles.length ? '' : '剧情';
+    const link = storyLink(stageRoute(story.id), story.title, detail);
+    if (!managing) return link;
     const row = document.createElement('div');
     row.className = 'series-order-row';
     row.dataset.storyId = story.id;
     const controls = document.createElement('div');
     controls.className = 'workspace-story-controls';
-    for (const direction of [-1, 1]) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.direction = direction;
-      button.textContent = direction < 0 ? '↑' : '↓';
-      button.setAttribute('aria-label', (direction < 0 ? '上移' : '下移') + ' ' + story.title);
-      button.disabled = i + direction < 0 || i + direction >= entries.length;
-      button.onclick = () => moveStory(story, direction);
-      controls.append(button);
+    if (ordering) {
+      for (const direction of [-1, 1]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.direction = direction;
+        button.textContent = direction < 0 ? '↑' : '↓';
+        button.setAttribute('aria-label', (direction < 0 ? '上移' : '下移') + ' ' + story.title);
+        button.disabled = i + direction < 0 || i + direction >= entries.length;
+        button.onclick = () => moveStory(story, direction);
+        controls.append(button);
+      }
+    } else {
+      if (story.battles.length === 1 && story.battles[0].available) {
+        const editLevel = document.createElement('a');
+        editLevel.href = '/studio/level.html?level=' + encodeURIComponent(story.battles[0].level);
+        editLevel.textContent = '编辑关卡';
+        controls.append(editLevel);
+      }
+      const edit = document.createElement('a');
+      edit.href = '/interlude/index.html?edit=' + encodeURIComponent(story.id);
+      edit.target = '_top';
+      edit.textContent = story.hasDialogue ? '编辑剧情' : '添加剧情';
+      controls.append(edit);
+      if (story.battles.length) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = '从系列移出关卡';
+        remove.onclick = () => removeFromSeries(story, remove);
+        controls.append(remove);
+      }
     }
     row.append(link, controls);
     return row;
   });
-  stageList.classList.toggle('is-ordering', ordering);
+  stageList.classList.toggle('is-ordering', managing);
   stageList.replaceChildren(...rows);
-  if (!entries.length) stageList.textContent = failure || (stories ? '暂无关卡' : '正在读取关卡…');
+  if (!entries.length) stageList.textContent = failure || (stories ? '暂无关卡或剧情' : '正在读取系列…');
+}
+
+async function removeFromSeries(story, button) {
+  const notice = story.hasDialogue ? '原关卡文件和剧情都会保留。' : '原关卡文件会保留。';
+  if (!confirm('将「' + story.title + '」移出当前系列？' + notice)) return;
+  button.disabled = true;
+  try {
+    await request(API + '/' + encodeURIComponent(story.id), { method: 'DELETE' });
+    await loadStories(true);
+    const entries = groupedStories().get(story.seriesKey);
+    if (!entries?.length && location.hash === seriesRoute(story.seriesKey, true)) location.hash = routes.manage;
+    else orderStatus.textContent = '已移出系列';
+  } catch (error) { orderStatus.textContent = error.message; }
+  finally { button.disabled = false; }
 }
 
 async function moveStory(story, direction) {
@@ -127,8 +163,10 @@ reorderButton.onclick = () => { ordering = !ordering; orderStatus.textContent = 
 
 function render() {
   const hash = location.hash;
-  const inOperations = hash === routes.operations;
-  const inSeries = hash.startsWith(routes.series), inStage = hash.startsWith(routes.stage);
+  const managing = hash === routes.manage || hash.startsWith(routes.manage + '/');
+  const inOperations = hash === routes.operations || hash === routes.manage;
+  const inSeries = hash.startsWith(routes.series) || hash.startsWith(routes.manage + '/');
+  const inStage = hash.startsWith(routes.stage);
   if (!inOperations && !inSeries && !inStage) {
     modes.hidden = false; operations.hidden = seriesPanel.hidden = stagePanel.hidden = true;
     setTerminalState('menu');
@@ -137,53 +175,88 @@ function render() {
   modes.hidden = true; operations.hidden = !inOperations; seriesPanel.hidden = !inSeries; stagePanel.hidden = !inStage;
   const groups = groupedStories();
   if (inOperations) {
-    setTerminalState('menu', () => { location.hash = 'modes'; });
-    campaigns.replaceChildren(...Array.from(groups, ([name, entries]) => storyLink(seriesRoute(name), name, entries.length + ' 关')));
-    if (!groups.size) campaigns.textContent = failure || (stories ? '暂无剧情系列' : '正在读取剧情关卡…');
+    setTerminalState('menu', () => { location.hash = managing ? routes.operations : 'modes'; });
+    $('operation-title').textContent = managing ? '管理系列' : '关卡模式';
+    $('series-manage-link').hidden = managing;
+    operations.querySelector('[data-campaign-level-import]').hidden = !managing;
+    $('player-levels').hidden = managing;
+    campaigns.replaceChildren(...Array.from(groups, ([key, entries]) => {
+      const levels = entries.filter(entry => entry.battles.length).length;
+      const stories = entries.filter(entry => entry.hasDialogue).length;
+      const detail = [levels && levels + ' 关', stories && stories + ' 篇剧情'].filter(Boolean).join(' · ');
+      return storyLink(seriesRoute(key, managing), entries[0].series, detail);
+    }));
+    if (!groups.size) campaigns.textContent = failure || (stories ? '暂无系列' : '正在读取系列…');
   } else if (inSeries) {
-    const name = decoding(hash.slice(routes.series.length));
-    const entries = groups.get(name) || [];
-    setTerminalState('menu', () => { location.hash = routes.operations; });
+    const key = decoding(hash.slice(managing ? routes.manage.length + 1 : routes.series.length));
+    const entries = groups.get(key) || [];
+    const name = entries[0]?.series || key;
+    setTerminalState('menu', () => { location.hash = managing ? routes.manage : routes.operations; });
     $('series-title').textContent = name;
-    renderSeries(entries);
+    const seriesMode = $('manage-current-series');
+    seriesMode.href = seriesRoute(key, !managing);
+    seriesMode.textContent = managing ? '游玩此系列' : '管理系列';
+    seriesMode.hidden = !entries.length;
+    $('series-edit-actions').hidden = !managing || !entries.length;
+    $('series-new-story').href = '/interlude/index.html?series=' + encodeURIComponent(name);
+    $('series-rename').onclick = () => {
+      renamingKey = key;
+      renameInput.value = name;
+      renameStatus.textContent = '';
+      renameDialog.showModal();
+      renameInput.select();
+    };
+    renderSeries(entries, managing);
   } else {
-    const story = (stories || []).find(entry => entry.id === decoding(hash.slice(routes.stage.length)));
-    const watch = $('stage-watch'), battles = $('stage-battles'), remove = $('stage-remove');
-    setTerminalState('menu', () => { location.hash = story ? seriesRoute(story.series) : routes.operations; });
-    $('stage-title').textContent = story?.title || '剧情关卡';
+    const story = (stories || []).find(entry => entry.inSeries && entry.id === decoding(hash.slice(routes.stage.length)));
+    const battles = $('stage-battles'), watch = $('stage-watch');
+    setTerminalState('menu', () => { location.hash = story ? seriesRoute(story.seriesKey) : routes.operations; });
+    $('stage-title').textContent = story?.title || '系列关卡';
     $('stage-series').textContent = story?.series || '';
-    $('stage-status').textContent = story ? '' : failure || (stories ? '找不到这段剧情' : '正在读取剧情…');
-    watch.hidden = !story || story.hasDialogue === false;
-    remove.hidden = stageReplace.hidden = !story;
+    $('stage-status').textContent = story ? '' : failure || (stories ? '找不到该条目' : '正在读取系列…');
+    watch.hidden = !story?.hasDialogue;
     battles.replaceChildren();
     if (story) {
-      watch.href = '/interlude/index.html?campaign=' + encodeURIComponent(story.id);
-      stageReplace.textContent = story.hasDialogue === false ? '导入剧情' : '更新剧情';
-      remove.textContent = '移出系列';
-      stageReplace.onclick = () => editStory(story);
+      if (story.hasDialogue) watch.href = '/interlude/index.html?campaign=' + encodeURIComponent(story.id) + '&from=stage';
       for (const battle of story.battles) {
         const title = story.battles.length === 1 ? '编队' : '编队 · ' + battle.name;
-        battles.append(storyLink('/studio/play.html?level=' + encodeURIComponent(battle.level) + '&squad=1&story=' + encodeURIComponent(story.id), title));
+        if (battle.available) battles.append(storyLink('/studio/play.html?level=' + encodeURIComponent(battle.level) + '&squad=1&seriesStage=' + encodeURIComponent(story.id), title));
+        else {
+          const unavailable = document.createElement('p');
+          unavailable.textContent = '关卡文件缺失 · ' + battle.name;
+          battles.append(unavailable);
+        }
       }
-      remove.onclick = async () => {
-        if (!confirm('从系列移出「' + story.title + '」？')) return;
-        remove.disabled = true;
-        try {
-          await request(API + '/' + encodeURIComponent(story.id), { method: 'DELETE' });
-          stories = stories.filter(entry => entry.id !== story.id);
-          location.hash = stories.some(entry => entry.series === story.series) ? seriesRoute(story.series) : routes.operations;
-          void loadStories(true);
-        } catch (error) { $('stage-status').textContent = error.message; }
-        finally { remove.disabled = false; }
-      };
     }
   }
   if (!stories && !failure) void loadStories();
 }
 
+renameCancel.onclick = () => renameDialog.close();
+renameDialog.oncancel = event => { if (renameCancel.disabled) event.preventDefault(); };
+renameForm.onsubmit = async event => {
+  event.preventDefault();
+  renameCancel.disabled = renameSubmit.disabled = true;
+  try {
+    const result = await request(API, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seriesKey: renamingKey, name: renameInput.value.trim() }),
+    });
+    stories = result.stories;
+    renameDialog.close();
+    render();
+    orderStatus.textContent = '已保存系列名称';
+  } catch (error) { renameStatus.textContent = error.message; }
+  finally { renameCancel.disabled = renameSubmit.disabled = false; }
+};
+
 function fillSeries(input) {
-  $('story-series-names').replaceChildren(...Array.from(groupedStories().keys(), name => new Option(name, name)));
-  if (location.hash.startsWith(routes.series)) input.value = decoding(location.hash.slice(routes.series.length));
+  const groups = groupedStories();
+  $('story-series-names').replaceChildren(...Array.from(groups.values(), entries => new Option(entries[0].series)));
+  if (location.hash.startsWith(routes.manage + '/')) {
+    const key = decoding(location.hash.slice(routes.manage.length + 1));
+    input.value = groups.get(key)?.[0]?.series || '';
+  }
 }
 
 async function loadLevelSources() {
@@ -249,56 +322,28 @@ levelForm.onsubmit = async event => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ series, levelId }),
     });
     levelDialog.close();
-    location.hash = stageRoute(id);
     await loadStories(true);
+    const entry = stories?.find(story => story.id === id);
+    if (entry) {
+      location.hash = seriesRoute(entry.seriesKey, true);
+      orderStatus.textContent = '关卡已加入系列';
+    }
   } catch (error) {
     levelStatus.textContent = !source && importedLevel?.file === file ? '关卡已保存。加入系列失败 · ' + error.message : error.message;
   } finally { levelCancel.disabled = levelSubmit.disabled = false; }
 };
 
-function editStory(story = null) {
-  form.reset();
-  updatingStory = story;
-  importStatus.textContent = '';
-  $('story-import-title').textContent = story?.hasDialogue === false ? '为「' + story.title + '」导入剧情' : story ? '更新「' + story.title + '」' : '导入剧情';
-  form.querySelector('[type="submit"]').textContent = story ? '更新' : '导入';
-  $('story-import-series-field').hidden = seriesInput.disabled = !!story;
-  fillSeries(seriesInput);
-  dialog.showModal();
-}
-
-for (const button of document.querySelectorAll('[data-story-import]')) button.onclick = () => editStory();
-const cancelImport = $('story-import-cancel');
-cancelImport.onclick = () => dialog.close();
-dialog.oncancel = event => { if (cancelImport.disabled) event.preventDefault(); };
-form.onsubmit = async event => {
-  event.preventDefault();
-  const submit = event.submitter || form.querySelector('[type="submit"]');
-  const story = updatingStory;
-  const series = story?.series || seriesInput.value.trim();
-  if (!series) { importStatus.textContent = '请填写系列名称'; return; }
-  submit.disabled = cancelImport.disabled = true;
-  try {
-    const book = parseStory(await openStoryFile($('story-import-file').files[0]));
-    const url = story ? API + '/' + encodeURIComponent(story.id) : API;
-    const { id } = await request(url, {
-      method: story ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ series, book }),
-    });
-    dialog.close();
-    location.hash = stageRoute(id);
-    await loadStories(true);
-    if (story && location.hash === stageRoute(id) && !failure) $('stage-status').textContent = '剧情已更新';
-  } catch (error) { importStatus.textContent = error.message; }
-  finally { submit.disabled = cancelImport.disabled = false; }
-};
-
 window.addEventListener('hashchange', () => {
   ordering = false; orderStatus.textContent = '';
   render();
+  if (stories && modes.hidden) void loadStories();
   if (window.frameElement?.name === 'simulator-workspace') {
     parent.arksimMenuAudio?.syncLocation(location.href, document.title);
   }
 });
-window.addEventListener('pageshow', event => { if (event.persisted && stories) void loadStories(); });
+window.addEventListener('pageshow', event => { if (event.persisted && modes.hidden && stories) void loadStories(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && modes.hidden && stories) void loadStories();
+});
 render();
 terminalReady();

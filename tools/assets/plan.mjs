@@ -23,7 +23,7 @@
 
 import { RAW, joinUrl, safeName, urlBase, urlDir } from './sources.mjs';
 import { kindOf } from './formats.mjs';
-import { pickUnitSfx, assignSkillModeSfx, UI_SFX, BATTLE_SFX, resolveSpec, indexVoice, nativeVoiceDirs, VOICE_DIRS, VOICE_CUSTOM_DIR, VOICE_BATTLE_SLOTS } from './audio.mjs';
+import { pickUnitSfx, assignSkillModeSfx, skillSoundBank, UI_SFX, BATTLE_SFX, resolveSpec, indexVoice, nativeVoiceDirs, VOICE_DIRS, VOICE_CUSTOM_DIR, VOICE_BATTLE_SLOTS } from './audio.mjs';
 import { literal } from './manifest.mjs';
 import { EMOTE_CATALOG } from '../../shared/constants.js';
 import { KEEP_GROUPS, uiAssetAllowed } from './ui-groups.mjs';
@@ -387,6 +387,7 @@ export function buildPlan({ catalog, audio, modelsData, charword = null, voiceLa
       born: audio.bank(`battle.ON_PROJECTILE_BORN.projectile_chr_${short}`), hit: audio.bank(`battle.ON_PROJECTILE_HIT.projectile_chr_${short}`) } });
     const { roles: u, mix } = unitSounds(audio, sfx, poolRef);
     const skillSfx = {};
+    const skillEndSfx = {};
     // Per-skill ATTACK / IMPACT sound (audio.mjs assignSkillModeSfx): a skill mode has its own swing and its own hit
     // sound, and neither may play as the unit's normal attack / impact (银灰, 纯烬艾雅法拉). An operator whose every
     // attack belongs to a skill mode has no normal bank at all (司霆惊蛰 — 解放者, she only attacks while a skill runs).
@@ -399,7 +400,7 @@ export function buildPlan({ catalog, audio, modelsData, charword = null, voiceLa
     for (const i of idx) {
       const s = (o.skills || []).find((k) => k.index === i);
       if (!s) continue;
-      const start = s.skillId ? audio.skillBanks.get(s.skillId)?.get('ON_SKILL_START') : null;
+      const start = skillSoundBank(audio, s, 'ON_SKILL_START');
       const linked = cm && s.skillId ? cm.skillMode.get(s.skillId) : undefined;
       skillRows.push({
         index: i, skillId: s.skillId ?? null,
@@ -418,8 +419,10 @@ export function buildPlan({ catalog, audio, modelsData, charword = null, voiceLa
       const iconId = s.iconId || s.skillId;
       if (s.icon?.url && !skills[iconId]) skills[iconId] = leaf(alt(`skill/${safeName(iconId)}.png`, s.icon.url, s.icon.bytes));
       if (s.skillId) skillsById[s.skillId] = iconId;
-      const ss = audio.skillBanks.get(s.skillId)?.get('ON_SKILL_START');
+      const ss = skillSoundBank(audio, s, 'ON_SKILL_START');
       if (ss?.length) skillSfx[String(i)] = soundLeaf(ss);
+      const end = skillSoundBank(audio, s, 'ON_SKILL_FINISH');
+      if (end?.length) skillEndSfx[String(i)] = soundLeaf(end);
       const ak = assigned.attacks[String(i)];
       if (ak) {
         attacks[String(i)] = soundLeaf(ak);
@@ -439,7 +442,8 @@ export function buildPlan({ catalog, audio, modelsData, charword = null, voiceLa
     }
     const primarySkill = skillSfx[String(idx[0])];
     if (primarySkill) u.skill = primarySkill;
-    if (Object.keys(skillSfx).length > 1) u.skills = skillSfx;
+    if (Object.keys(skillSfx).length) u.skills = skillSfx;
+    if (Object.keys(skillEndSfx).length) u.skillEnds = skillEndSfx;
     if (Object.keys(attacks).length) u.attacks = attacks;
     if (Object.keys(hits).length) u.hits = hits;
     if (Object.keys(attackMix).length) u.attackMix = attackMix;

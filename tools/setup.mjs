@@ -32,6 +32,7 @@ import { DEFAULT_ASSET_SOURCE } from './assets/sources.mjs';
 import { EXPECTED_FX, EXPECTED_LOCAL_GROUPS, EXPECTED_SCENE } from './local-extract/expected.mjs';
 import { restartForEnvProxy } from './assets/env-proxy.mjs';
 import { OPERATOR_ILLUSTRATIONS } from '../public/sandbox/js/generated-illustrations.js';
+import { readFxPackage } from './assets/fx-package.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const MIN_NODE = 22;
@@ -352,18 +353,20 @@ export function localFiles(doc) {
 
 export function checkLocal() {
   const art = localFiles(readJson(LOCAL_MANIFEST));
-  const fx = localFiles(readJson(LOCAL_FX));
+  const fxDoc = readJson(LOCAL_FX);
+  const fx = localFiles(fxDoc);
   const assessed = assessLocal(art.document, fx.document);
-  const actualIndex = readJson(path.join(ROOT, 'public/assets/local/fx/index.json'));
+  const { index: actualIndex, problems } = fxDoc ? readFxPackage(ROOT, fxDoc) : {};
   const noOperatorFx = actualIndex?.set === 'used'
     && !Object.values(actualIndex.units || {}).some(unit => unit.kind === 'char');
-  if (fx.available && (!actualIndex || actualIndex.version !== EXPECTED_FX.indexVersion || fx.missing || noOperatorFx)) {
+  if (exists(LOCAL_FX) && (!fxDoc || problems.length || fx.missing || noOperatorFx)) {
     assessed.fx.state = 'warn';
     assessed.fx.stale = true;
   }
+  const packageProblem = fxDoc ? problems[0] : exists(LOCAL_FX) ? '素材清单无法读取' : '';
   assessed.fx.detail = fx.available
-    ? `实际可用 ${fx.available}/${fx.total} 项，${Object.keys(fx.groups).length} 个分组，索引版本 ${actualIndex?.version ?? '缺失'}${fx.missing ? '；素材不完整，请重新导入或提取' : noOperatorFx ? '；缺少干员特效索引' : assessed.fx.stale ? '；索引需重新提取' : ''}`
-    : '未导入，使用项目基础特效；可导入素材包或主动指定客户端提取';
+    ? `实际可用 ${fx.available}/${fx.total} 项，${Object.keys(fx.groups).length} 个分组，索引版本 ${actualIndex?.version ?? '缺失'}${packageProblem ? `；${packageProblem}，请重新导入或提取` : fx.missing ? '；素材不完整，请重新导入或提取' : noOperatorFx ? '；缺少干员特效索引' : assessed.fx.stale ? '；索引需重新提取' : ''}`
+    : packageProblem || (fxDoc ? '清单中的文件均不可用，请重新导入或提取' : '未导入，使用项目基础特效；可导入素材包或主动指定客户端提取');
   return {
     ...assessed, actualFiles: art.available, listedFiles: art.total, missingFiles: art.missing,
     board3d: exists(LOCAL_BOARD_ATLAS) && exists(LOCAL_BOARD_TILES),

@@ -187,6 +187,7 @@ export class BoardScene {
     const img = pack?.images || {};
     this.tex = {
       D: makeTexture(T, img.D, { aniso }), N: makeTexture(T, img.N, { srgb: false, aniso }), R: makeTexture(T, img.R, { srgb: false, aniso }),
+      desert: makeTexture(T, img.desert, { aniso }),
       E: makeTexture(T, img.E, { aniso }), common: makeTexture(T, img.common, { aniso }), commonE: makeTexture(T, img.commonE, { aniso }),
       BG: makeTexture(T, img.BG, { aniso }), wind: makeTexture(T, img.wind, { aniso }), gate: makeTexture(T, img.gate, { srgb: false }),
       waterN: makeTexture(T, img.waterN, { srgb: false, repeat: true }), caustics: makeTexture(T, img.caustics, { srgb: false, repeat: true }),
@@ -197,12 +198,14 @@ export class BoardScene {
     if (this.tex.BG) { this.tex.BG.wrapS = T.MirroredRepeatWrapping; this.tex.BG.wrapT = T.MirroredRepeatWrapping; }
     this.mat = {
       board: boardMaterial(T, this.tex, this.focus, { emissive: LIGHTING.emissive, roughness: LIGHTING.roughness }),
+      desert: this.tex.desert ? boardMaterial(T, { D: this.tex.desert }, this.focus) : null,
       glass: glassMaterial(T, this.tex, this.focus, { emissive: LIGHTING.emissive, roughness: LIGHTING.roughness }),
       decal: this.tex.common ? decalMaterial(T, this.tex, this.focus) : null,
       pipe: pipeMaterial(T, this.focus),
       bg: this.tex.BG ? unlitMaterial(T, this.tex.BG, new T.Color().setScalar(LIGHTING.bg.color * LIGHTING.bg.dim)) : new T.MeshBasicMaterial({ color: 0x1a1d1f }),
       wind: this.tex.wind ? unlitMaterial(T, this.tex.wind) : null,
       gateStartAdd: this.tex.gate ? gateMaterial(T, this.tex.gate, { additive: true, tint: GATE_TINT.start.rgb }) : null,
+      gateFly: this.tex.gate ? gateMaterial(T, this.tex.gate, { additive: false, tint: [1, .75, .75] }) : null,
       gateEndAdd: this.tex.gate ? gateMaterial(T, this.tex.gate, { additive: true, tint: GATE_TINT.end.rgb }) : null,
       gateEndAb: this.tex.gate ? gateMaterial(T, this.tex.gate, { additive: false, tint: GATE_TINT.endAb.rgb }) : null,
       edge: glowMaterial(T, dashTexture(T)),
@@ -358,7 +361,7 @@ export class BoardScene {
     this.sceneWater = [];
     this.official = null;
     if (!stage) { applyWaterMaterial(this.mat.water, null); return; }
-    const board = buildBoard(stage, { uv: this.pack?.uv || null, area: this.area, platformMesh: !!this.platformGeometry() });
+    const board = buildBoard(stage, { uv: this.pack?.uv || null, area: this.area, platformMesh: !!this.platformGeometry(), desert: !!this.mat.desert });
     this.board = board;
     const M = this.meshes = {};
     this.official = official && this._buildScene(official) ? official : null;
@@ -370,6 +373,7 @@ export class BoardScene {
     } : {});
     if (!this.official) {
       M.board = this._mesh(board.buckets.board, this.mat.board);
+      M.desert = this._mesh(board.buckets.desert, this.mat.desert);
       M.glass = this._mesh(board.buckets.glass, this.mat.glass);
       M.decal = this._mesh(board.buckets.decal, this.mat.decal, { cast: false });
       M.pipe = this._mesh(board.buckets.pipe, this.mat.pipe);
@@ -529,9 +533,19 @@ export class BoardScene {
       if (!rec) return null;
       return objToBoard(rec.mesh, 0.01);
     };
-    const parts = { startDown: place('startDown'), startUp: place('startUp'), startBack: place('startBack'), endDown: place('endDown'), endUp: place('endUp') };
-    const startAdd = [], endAdd = [], endAb = [];
+    const parts = Object.fromEntries(Object.keys(G).map(slot => [slot, place(slot)]));
+    const flySlots = ['flyDown', 'flyMid', 'flyUp'];
+    const flyOffsets = { flyDown: 0, flyMid: .25, flyUp: .5 };
+    const startAdd = [], fly = [], endAdd = [], endAb = [];
     for (const g of board.gates) {
+      if (g.kind === 'fly') {
+        for (const slot of flySlots) {
+          if (!parts[slot]) continue;
+          const [x, z, y] = G[slot].offset ?? [0, flyOffsets[slot], 0];
+          fly.push(placeMesh(parts[slot], { x: g.c + x, y: g.r + y, z: g.z + z + .012 }));
+        }
+        continue;
+      }
       // the tile effect's prefab rotation (0, .707, −.707, 0) maps the mesh to (x', −z', y') of the exported OBJ:
       // objToBoard's frame turned half a turn — the warning glyph on the top face points north (the official look)
       const at = { x: g.c, y: g.r, z: g.z + 0.5 + 0.003, rot: 2 };
@@ -543,6 +557,7 @@ export class BoardScene {
     }
     const opt = { cast: false, receive: false, order: 5 };
     if (startAdd.length) this.meshes.gateStart = this._mesh(mergeInto(startAdd), this.mat.gateStartAdd, opt);
+    if (fly.length) this.meshes.gateFly = this._mesh(mergeInto(fly), this.mat.gateFly, opt);
     if (endAdd.length) this.meshes.gateEndAdd = this._mesh(mergeInto(endAdd), this.mat.gateEndAdd, opt);
     if (endAb.length) this.meshes.gateEndAb = this._mesh(mergeInto(endAb), this.mat.gateEndAb, { ...opt, order: 4 });
   }
@@ -712,6 +727,16 @@ export class BoardScene {
   /** The lit field rect ({ r0, r1, c0, c1 } tiles; null = everything lit). Animated in render(). */
   setFocus(rect) {
     this.focusTarget = rect ? [rect.c0 - 0.5, rect.r0 - 0.5, rect.c1 + 0.5, rect.r1 + 0.5] : [-50, -50, 70, 70];
+  }
+
+  /** Neutral fill light for inspecting materials in the level editor. */
+  setEditorLighting(enabled) {
+    this.key.color.setHex(enabled ? 0xffffff : LIGHTING.key.color);
+    this.key.intensity = enabled ? 3 : LIGHTING.key.intensity;
+    this.hemi.color.setHex(enabled ? 0xffffff : LIGHTING.hemi.sky);
+    this.hemi.groundColor.setHex(enabled ? 0xa6aab0 : LIGHTING.hemi.ground);
+    this.hemi.intensity = enabled ? 2.2 : LIGHTING.hemi.intensity;
+    this.focus.uFocusDim.value = enabled ? 1 : .72;
   }
 
   /** Settings quality change: 'low' drops the key light's shadow (antialias is fixed at context creation). */

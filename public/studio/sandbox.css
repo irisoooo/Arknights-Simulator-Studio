@@ -1047,13 +1047,12 @@ body.sb {
   background: radial-gradient(120% 120% at 30% 20%, rgba(255, 138, 46, .85), rgba(120, 30, 8, .9) 70%);
 }
 
-/* 充能遮罩：从底部涨上来 */
+/* 充能遮罩从左向右填充。 */
 .dt__charge {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 0;
+  inset: 0;
+  transform: scaleX(0);
+  transform-origin: left center;
   background: linear-gradient(180deg, rgba(61, 220, 132, .28), rgba(24, 140, 80, .42));
   border-top: 1px solid rgba(150, 255, 200, .75);
   box-shadow: 0 -.02rem .1rem rgba(61, 220, 132, .35);

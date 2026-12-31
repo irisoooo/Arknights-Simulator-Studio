@@ -15,7 +15,7 @@
 // 'builtin:Sphere') are generated here.
 
 import { compileEffect } from './effect.js';
-import { FX_LIST_URL, loadFxList } from './available.js';
+import { FX_LIST_URL, loadFxList, fetchFx } from './available.js';
 import { setIndexVersion } from './mounts.js';
 import { mergePluginFx } from './pluginLibrary.js';
 const MAX_PARALLEL = 8;
@@ -100,6 +100,8 @@ export class FxLibrary {
     this.imageLoads = new Map();
     this.onGpu = new Set();     // the same ids once FxGL holds them (their images were let go: not decoded again)
     this.queue = [];
+    this.priorityQueue = [];
+    this.queued = new Map();
     this.active = 0;
     this.failed = new Set();
     this.listeners = new Set();
@@ -113,7 +115,7 @@ export class FxLibrary {
       if (!list && this.listUrl === FX_LIST_URL && this.fetch === this._defaultFetch) list = await loadFxList(this.fetch);
       else if (!list && this.fetch) {
         try {
-          const res = await this.fetch(this.listUrl);
+          const res = await fetchFx(this.fetch, this.listUrl);
           if (res && res.ok) list = await res.json();
         } catch { /* no effects */ }
       }
@@ -174,11 +176,14 @@ export class FxLibrary {
     return isObj(e) && typeof e.path === 'string' ? e.path : null;
   }
 
-  has(key) { return this.pluginFx?.descriptors.has(String(key || '').toLowerCase()) || !!this.url('fx/prefabs', String(key || '').toLowerCase()); }
+  has(key) {
+    const k = String(key || '').toLowerCase();
+    return this.defs.get(k) !== null && (this.pluginFx?.descriptors.has(k) || !!this.url('fx/prefabs', k));
+  }
 
   async _json(url) {
     if (!url || !this.fetch) return null;
-    const res = await this.fetch(url);
+    const res = await fetchFx(this.fetch, url);
     if (!res || !res.ok) throw new Error(`fx ${res ? res.status : 'no response'} ${url}`);
     return res.json();
   }
@@ -202,25 +207,44 @@ export class FxLibrary {
   }
 
   /** Run fn under the parallel-load limit. */
-  _limit(fn) {
+  _prioritize(key) {
+    const run = this.queued.get(key);
+    if (!run) return;
+    const index = this.queue.indexOf(run);
+    if (index < 0) return;
+    this.queue.splice(index, 1);
+    this.priorityQueue.push(run);
+  }
+
+  _limit(fn, key, urgent = false) {
     return new Promise((resolve, reject) => {
       const run = () => {
+        this.queued.delete(key);
         this.active++;
-        Promise.resolve().then(fn).then(resolve, reject).finally(() => { this.active--; const next = this.queue.shift(); if (next) next(); });
+        Promise.resolve().then(fn).then(resolve, reject).finally(() => {
+          this.active--;
+          (this.priorityQueue.shift() || this.queue.shift())?.();
+        });
       };
-      if (this.active < MAX_PARALLEL) run(); else this.queue.push(run);
+      if (this.active < MAX_PARALLEL) run();
+      else {
+        this.queued.set(key, run);
+        (urgent ? this.priorityQueue : this.queue).push(run);
+      }
     });
   }
 
   /** The descriptor of a prefab key (null when absent / failed). */
-  descriptor(key) {
+  descriptor(key, urgent = true) {
     const k = String(key || '').toLowerCase();
+    const requestKey = 'prefab:' + k;
+    if (urgent) this._prioritize(requestKey);
     let p = this.descs.get(k);
     if (!p) {
       p = this.init().then(() => {
         if (this.pluginFx?.descriptors.has(k)) return this.pluginFx.descriptors.get(k);
         const url = this.url('fx/prefabs', k);
-        return url ? this._limit(() => this._json(url)) : null;
+        return url ? this._limit(() => this._json(url), requestKey, urgent) : null;
       }).catch((err) => { this.failed.add(k); console.warn('[fx] prefab failed', k, err?.message || err); return null; });
       this.descs.set(k, p);
     }
@@ -231,19 +255,26 @@ export class FxLibrary {
   def(key) { return this.defs.get(String(key || '').toLowerCase()) || null; }
 
   /** Load and compile a prefab (with its meshes; textures load on first draw or through preload). */
-  async load(key) {
+  async load(key, urgent = true) {
     const k = String(key || '').toLowerCase();
     const revision = this.pluginRevision || 0;
     if (this.defs.has(k)) return this.defs.get(k);
-    const desc = await this.descriptor(k);
+    const desc = await this.descriptor(k, urgent);
     if (k.startsWith('plugin:') && revision !== (this.pluginRevision || 0)) return null;
     if (this.defs.has(k)) return this.defs.get(k);
     if (!desc) { this.defs.set(k, null); return null; }
-    await Promise.all((desc.meshes || []).map((m) => this.loadMesh(m)));
+    await Promise.all((desc.meshes || []).map((m) => this.loadMesh(m, urgent)));
     if (k.startsWith('plugin:') && revision !== (this.pluginRevision || 0)) return null;
-    const def = compileEffect(desc, this);
-    this.defs.set(k, def);
-    return def;
+    if (this.defs.has(k)) return this.defs.get(k);
+    try {
+      const def = compileEffect(desc, this);
+      this.defs.set(k, def);
+      return def;
+    } catch (err) {
+      console.warn('[fx] prefab failed', k, err?.message || err);
+      this.defs.set(k, null);
+      return null;
+    }
   }
 
   /** Mesh data (sync; null while loading — the load is started). */
@@ -255,15 +286,17 @@ export class FxLibrary {
     return null;
   }
 
-  loadMesh(key) {
+  loadMesh(key, urgent = true) {
     if (!key) return Promise.resolve(null);
     if (this.meshes.has(key)) return Promise.resolve(this.meshes.get(key));
     if (key.startsWith('builtin:')) return Promise.resolve(this.mesh(key));
+    const requestKey = 'mesh:' + key;
+    if (urgent) this._prioritize(requestKey);
     let p = this.meshLoads.get(key);
     if (!p) {
       p = this.init().then(() => {
         const url = this.url('fx/mesh', key);
-        return url ? this._limit(() => this._json(url)) : null;
+        return url ? this._limit(() => this._json(url), requestKey, urgent) : null;
       }).then((m) => { const d = normalizeMesh(m); this.meshes.set(key, d); return d; }, () => { this.meshes.set(key, null); return null; });
       this.meshLoads.set(key, p);
     }
@@ -279,19 +312,21 @@ export class FxLibrary {
     return null;
   }
 
-  loadTexture(key, half) {
+  loadTexture(key, half, urgent = true) {
     const id = `${key}|${half ? 1 : 0}`;
     const revision = this.pluginRevision || 0;
     const stale = () => key.startsWith('plugin:') && revision !== (this.pluginRevision || 0);
     if (this.images.has(id)) return Promise.resolve(this.images.get(id));
     if (this.onGpu.has(id)) return Promise.resolve(null);
+    const requestKey = 'tex:' + id;
+    if (urgent) this._prioritize(requestKey);
     let p = this.imageLoads.get(id);
     if (!p) {
       p = Promise.all([this.init(), this.texInfo()]).then(async ([, infos]) => {
         const e = this.groups?.['fx/tex']?.[key];
         const url = isObj(e) ? (half && typeof e.half === 'string' ? e.half : e.path) : null;
         if (!url) return null;
-        const img = await this._limit(() => this._image(url));
+        const img = await this._limit(() => this._image(url), requestKey, urgent);
         return img ? { image: img.image, flipped: img.flipped, info: infos[key] || {} } : null;
       }).then((r) => {
         if (stale()) { r?.image?.close?.(); return null; }
@@ -310,7 +345,7 @@ export class FxLibrary {
   /** Decode an image: an ImageBitmap flipped for GL (v = 0 at the bottom row), else an HTMLImageElement. */
   async _image(url) {
     if (typeof createImageBitmap === 'function' && this.fetch) {
-      const res = await this.fetch(url);
+      const res = await fetchFx(this.fetch, url);
       if (!res.ok) throw new Error(`fx ${res.status} ${url}`);
       const blob = await res.blob();
       const image = await createImageBitmap(blob, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
@@ -327,6 +362,13 @@ export class FxLibrary {
     return { image, flipped: false };
   }
 
+  texturesReady(def, half) {
+    return def.textures.every(key => {
+      const id = `${key}|${half ? 1 : 0}`;
+      return this.images.has(id) || this.onGpu.has(id);
+    });
+  }
+
   /** Load prefabs (and the effects they chain), their meshes and textures. */
   async preload(keys, o = {}) {
     const seen = new Set();
@@ -334,9 +376,9 @@ export class FxLibrary {
       const key = String(k || '').toLowerCase();
       if (!key || seen.has(key)) return;
       seen.add(key);
-      const def = await this.load(key);
+      const def = await this.load(key, !!o.urgent);
       if (!def) return;
-      const jobs = def.textures.map((t) => this.loadTexture(t, !!o.half));
+      const jobs = def.textures.map(t => this.loadTexture(t, !!o.half, !!o.urgent));
       if (o.refs !== false) for (const r of def.refs) jobs.push(loadKey(r));
       await Promise.all(jobs);
     };

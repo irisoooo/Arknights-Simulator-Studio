@@ -23,6 +23,7 @@ export const GLYPH = Object.freeze({
   a: { mat: 'hand', h: 'bench' },
   A: { mat: 'temp', h: 'bench' },
   S: { mat: 'start', h: null },
+  F: { mat: 'road', h: null },
   E: { mat: 'end', h: null },
   I: { mat: 'telin', h: null },
   O: { mat: 'telout', h: null },
@@ -35,7 +36,7 @@ export const GLYPH = Object.freeze({
 /** tileKey (when a stage uses glyphs outside the legend) → glyph. */
 export const TILEKEY_GLYPH = Object.freeze({
   tile_forbidden: '#', tile_road: 'r', tile_floor: 'f', tile_wall: 'h', tile_fence_bound: 'b', tile_fence: 'b',
-  tile_achand: 'a', tile_start: 'S', tile_end: 'E', tile_telin: 'I', tile_telout: 'O', tile_mire: 'm',
+  tile_achand: 'a', tile_start: 'S', tile_flystart: 'F', tile_end: 'E', tile_telin: 'I', tile_telout: 'O', tile_mire: 'm',
   tile_smog: 'g', tile_deepsea: 'd', tile_infection: 'i', tile_grass: 'r', tile_hole: '#',
 });
 

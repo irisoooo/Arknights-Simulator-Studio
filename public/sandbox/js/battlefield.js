@@ -26,6 +26,7 @@ export const TERRAIN = Object.freeze([
   { g: 'X', label: '围墙', ico: '▨', cls: 'terr--X', hint: '不可部署，敌人也过不去（实心墙）' },
   { g: '#', label: '挖空', ico: '▢', cls: 'terr--0', hint: '背景洞：不可部署，地面敌人不走（飞行例外）—— 删格子用它' },
   { g: 'S', label: '红门', ico: '▼', cls: 'terr--S', hint: '敌人出生点，从这里出发走向蓝门' },
+  { g: 'F', label: '飞行红门', ico: '✈', cls: 'terr--F', hint: '空中出生点，从这里新建飞行路线' },
   { g: 'E', label: '蓝门', ico: '▲', cls: 'terr--E', hint: '敌人目标点，走到这里算漏怪' },
 ]);
 
@@ -91,7 +92,7 @@ export function gatesOf(stage) {
   for (let r = 0; r < ROWS; r++) {
     const line = stage.rows[r] ?? '';
     for (let c = 0; c < COLS; c++) {
-      if (line[c] === 'S') starts.push([r, c]);
+      if (line[c] === 'S' || line[c] === 'F') starts.push([r, c]);
       else if (line[c] === 'E') ends.push([r, c]);
     }
   }
@@ -106,7 +107,7 @@ export function gatesOf(stage) {
 export function routesOf(stage) {
   const { starts, ends } = gatesOf(stage);
   if (!starts.length || !ends.length) return [];
-  return starts.map(([r, c]) => ({ motion: 'WALK', start: [r, c], end: [ends[0][0], ends[0][1]], checkpoints: [] }));
+  return starts.map(([r, c]) => ({ motion: stage.rows[r][c] === 'F' ? 'FLY' : 'WALK', start: [r, c], end: [ends[0][0], ends[0][1]], checkpoints: [] }));
 }
 
 /** 红门可读标签，例如 "红门 1 · 行9 列10"。 */
@@ -134,3 +135,29 @@ export function mapDigest(stage) {
   const { starts, ends } = gatesOf(stage);
   return { rect: R, cells, stand, ground, starts: starts.length, ends: ends.length, routed: !!(starts.length && ends.length) };
 }
+
+/**
+ * 镜头该框住的范围：地图实际占用的格子（非 `#`）与部署区的并集。
+ *
+ * 只给部署区（session.rect()）是不够的——那是「能站人的区域」，红门/蓝门/敌人路线常常在它外面。
+ * 自制关卡的地图有大有小，按部署区取景的结果就是敌人从画面外走进来、走到画面外消失。
+ */
+export function stageBounds(stage, rect) {
+  const r = rect && typeof rect === 'object' ? rect : { r0: 0, r1: ROWS - 1, c0: 0, c1: COLS - 1 };
+  let r0 = r.r0, r1 = r.r1, c0 = r.c0, c1 = r.c1;
+  const rows = Array.isArray(stage?.rows) ? stage.rows : null;
+  if (rows) {
+    for (let y = 0; y < rows.length && y < ROWS; y++) {
+      const line = typeof rows[y] === 'string' ? rows[y] : '';
+      for (let x = 0; x < line.length && x < COLS; x++) {
+        if (line[x] === '#' || line[x] === ' ') continue;
+        if (y < r0) r0 = y;
+        if (y > r1) r1 = y;
+        if (x < c0) c0 = x;
+        if (x > c1) c1 = x;
+      }
+    }
+  }
+  return { r0: Math.max(0, r0), r1: Math.min(ROWS - 1, r1), c0: Math.max(0, c0), c1: Math.min(COLS - 1, c1) };
+}
+

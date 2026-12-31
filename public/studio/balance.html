@@ -28,6 +28,10 @@
           <button type="button" id="balance-roster-open"></button>
         </div>
         <label>搜索干员<input type="search" id="operator-search" placeholder="姓名或编号"></label>
+        <div class="operator-sidebar-filters">
+          <select id="operator-rarity" aria-label="星级"></select>
+          <select id="operator-profession" aria-label="职业"></select>
+        </div>
         <label>干员<select id="operator" required disabled></select></label>
         <img id="operator-portrait" alt="" hidden>
       </aside>
@@ -44,6 +48,8 @@
         <div class="operator-dialog-head"><h2 id="balance-roster-heading">选择本页干员</h2><span id="balance-roster-count"></span></div>
         <div class="operator-roster-filters">
           <input type="search" id="balance-roster-search" aria-label="搜索干员" placeholder="姓名或编号">
+          <select id="balance-roster-rarity" aria-label="星级"></select>
+          <select id="balance-roster-profession" aria-label="职业"></select>
           <label class="operator-check"><input type="checkbox" id="balance-roster-picked">只看已选</label>
         </div>
         <div id="balance-roster-list" role="region" aria-label="干员名单"></div>

@@ -142,6 +142,10 @@ export function formMode(unit, form, map = null) {
 }
 
 const idOf = (v) => v?.info?.id ?? v?.id;
+
+export function sourceHitEffects(plan) {
+  return (plan?.pulse || []).filter(e => e.at === 'target' && (e.reason === 'channel-hit' || e.reason === 'hit-no-attack'));
+}
 /** A held entry that loops for its hold: hold 'skill' and a looping prefab (a one-shot prefab plays once at the start). */
 const isLoop = (e) => e.hold === 'skill' && e.loop !== false;
 /** The plan's attacks a normal attack can use: not the skill's own casts at its start / end (`when`, skills.js tagCasts). */
@@ -364,7 +368,7 @@ export class SkillFx {
       U.passiveShots = true;
       for (const e of uniq([...U.plan.start, ...U.plan.range, ...U.plan.loop])) {
         if (isLoop(e)) continue;
-        const h = this._play(e, v);
+        const h = this._play(e, v, { important: true });
         if (h) { drew = true; this._keep(U, e, h); }
       }
       // the skill's own cast at the start (缄默德克萨斯 S2 / S3's appear strike, tagCasts 'start')
@@ -509,7 +513,7 @@ export class SkillFx {
     let drew = false;
     for (const a of U.plan.attacks) {
       if (a.when !== when) continue;
-      for (const e of uniq([...a.cast, ...a.range])) { const h = this._play(e, v); if (h) { drew = true; this._keep(U, e, h); } }
+      for (const e of uniq([...a.cast, ...a.range])) { const h = this._play(e, v, { important: U.plan.kind === 'passive' }); if (h) { drew = true; this._keep(U, e, h); } }
       if (when === 'start' && (a.hit.some((g) => g.length) || (a.aim || []).length || U.tHit.length)) this._open(U, a);
     }
     return drew;
@@ -754,6 +758,7 @@ export class SkillFx {
    * owner (not for another target of the same attack: `info.owner` false), aim on the target.
    */
   casts(sk, src, tgt, phase, info = {}) {
+    let drew = false;
     const nth = sk.U.atkN;
     // a skill attack known only at the strike (attackFx `late`): the wind-up played the mode's rows, the strike all of its
     if (sk.late && phase === 'strike') phase = 'all';
@@ -765,9 +770,12 @@ export class SkillFx {
         if ((e.firstOnly && nth > 0) || (e.afterFirst && nth === 0)) continue;
         const skip = phase === 'start' ? info.skip : 0;
         const h = onTarget ? this._play(e, tgt, { toward: beyond(src, tgt), flipFrom: src, skip }) : this._play(e, src, { toward: tgt, skip, strike: phase !== 'start' });
-        if (h && (e.hold === 'cast' || e.loop)) later(this.w.ofx, phase === 'start' && info.left > 0 ? Math.min(3, info.left) : SKILL_CAST_S, () => h.stop());
+        if (!h) continue;
+        drew = true;
+        if (e.hold === 'cast' || e.loop) later(this.w.ofx, phase === 'start' && info.left > 0 ? Math.min(3, info.left) : SKILL_CAST_S, () => h.stop());
       }
     }
+    return drew;
   }
 
   /** The attack was made (FxWiring.attack, after its rows): the activation's attack count. */
@@ -783,6 +791,27 @@ export class SkillFx {
     let drew = false;
     for (const e of uniq(pickGroup(m.groups, k, m.hitOpts, m.seed))) if (this._play(e, v, { flipFrom: m.src })) drew = true;
     if (k === 0) for (const e of uniq(m.buffs)) if (this._targetLoop(m.U, e, v)) drew = true;
+    return drew;
+  }
+
+  /** A non-attack skill hit with an explicit source and skill id from the battle. */
+  sourceHit(owner, target, skillId, time) {
+    const U = this.of(owner);
+    if (!U?.plan || U.skillId !== skillId || !this._lasts(U)) return false;
+    const entries = sourceHitEffects(U.plan);
+    if (!entries.length) return false;
+    if (U.pulseTime !== time) {
+      U.pulseTime = time;
+      U.pulseTargets = new Map();
+    }
+    const id = idOf(target);
+    if (U.pulseTargets.has(id)) return U.pulseTargets.get(id);
+    let drew = false;
+    for (const e of uniq(entries)) {
+      const h = this._play(e, target, { flipFrom: owner });
+      if (h) { drew = true; this._keep(U, e, h); }
+    }
+    U.pulseTargets.set(id, drew);
     return drew;
   }
 
@@ -998,14 +1027,15 @@ export class SkillFx {
     if (this._enemyFx(kind, x, y, extra)) return true;
     // (1) explicit bindings and what they cover
     for (const m of this.marks) {
-      if (m.until > now && m.cover.includes(kind) && extra.id === m.owner && Math.round(y) === m.r && Math.round(x) === m.c) return true;
+      if (m.until > now && m.h.alive && m.cover.includes(kind) && extra.id === m.owner && Math.round(y) === m.r && Math.round(x) === m.c) return true;
     }
     for (const field of ['src', 'id']) {
-      const U = extra[field] != null ? this.units.get(extra[field]) : null;
+      const owner = extra[field];
+      const U = owner == null ? null : this.units.get(owner) ?? this.of(this.w.view(owner));
       const bind = U ? FX_BINDINGS[U.skillId]?.[kind] : null;
-      if (bind && bind.owner === field && (!bind.during || this._lasts(U))) {
+      if (bind && bind.owner === field && (!bind.during || this._lasts(U) || extra.skill === U.skillId)) {
         const drew = bind.attack ? this._boundAttack(U, bind) : this._bound(U, bind, x, y, extra);
-        return bind.supplement ? false : drew;
+        return !bind.supplement && drew;
       }
     }
     // a binding whose fx names no owner: the unit whose skill of that id lasts
@@ -1066,7 +1096,7 @@ export class SkillFx {
    * says; a binding's own `keys` at 'target' once on the unit the fx names.
    */
   _bound(U, bind, x, y, extra) {
-    const keys = bindingEffects(this.w.idx, bind).filter((k) => this.w.ofx.lib.has(k));
+    const keys = bindingEffects(this.w.idx, bind);
     if (!keys.length) return false;
     if (bind.at === 'target') {
       // once on the unit the fx names (泡泡's attacker, 归溟幽灵鲨 S1's ally), else where it happens; turned by the owner's side
@@ -1086,15 +1116,19 @@ export class SkillFx {
     const fxS = Number(extra.duration ?? extra.dur ?? extra.hold);
     const holdS = bind.hold === 'fx' ? (fxS > 0 ? fxS : bind.holdS || SKILL_CAST_S)
       : Number(bb[bind.hold]) > 0 ? Number(bb[bind.hold]) : bind.holdS || SKILL_CAST_S;
-    let drew = false;
+    const handles = [];
     for (const k of keys) {
       const h = this.w.playOn(k, at, { loop: true, important: true });
       if (!h) continue;
-      drew = true;
+      handles.push(h);
       later(this.w.ofx, holdS, () => h.stop());
-      this.marks.push({ owner: U.id, r: Math.round(y), c: Math.round(x), until: this.w.ofx.time + holdS, h, cover: bind.cover || [] });
     }
-    return drew;
+    const complete = handles.length === keys.length;
+    for (const h of handles) {
+      this.marks.push({ owner: U.id, r: Math.round(y), c: Math.round(x), until: this.w.ofx.time + holdS,
+        h, cover: complete ? bind.cover || [] : [] });
+    }
+    return complete;
   }
 
   /**
@@ -1311,8 +1345,8 @@ export class SkillFx {
     for (const v of views) {
       // an enemy's areas (ENEMY_FX_BINDINGS: its zones' prefabs, its aura's buff effects on the units in it)
       for (const k of enemyBindingKeys(idx, this.w.unitKeyOf(v))) out.add(k);
-      const U = this.of(v);
-      if (!U) continue;
+      const rec = this._recordOf(v.info);
+      const U = planFor(idx, { info: v.info, rec, unitKey: this.w.unitKeyOf(v) });
       if (U.plan) {
         for (const k of planKeys(U.plan)) out.add(k);
         for (const pk of U.plan.projectiles) proj(pk);
@@ -1322,8 +1356,8 @@ export class SkillFx {
         for (const k of planKeys(en.plan)) out.add(k);
         for (const pk of en.plan.projectiles) proj(pk);
         // the copies of a boss's skill in its other modes (the forms it may take)
-        for (const mode of new Set((en.plan && this.w.idx.units[U.key]?.skills?.[en.prefabKey]?.uses || []).map((x) => x.mode).filter((m) => typeof m === 'string' && m !== 'Default'))) {
-          for (const k of planKeys(skillPlan(idx, U.key, en.prefabKey, { mode }))) out.add(k);
+        for (const mode of new Set((en.plan && this.w.idx.units[U.unitKey]?.skills?.[en.prefabKey]?.uses || []).map((x) => x.mode).filter((m) => typeof m === 'string' && m !== 'Default'))) {
+          for (const k of planKeys(skillPlan(idx, U.unitKey, en.prefabKey, { mode }))) out.add(k);
         }
       }
       if (U.charge) {

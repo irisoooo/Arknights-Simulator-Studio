@@ -122,7 +122,7 @@ export default {
         if (!up(unit) || !battle.rng.chance(lex.prob)) continue;
         const t = battle.rng.pick(battle.enemiesInKeys(unit.rangeKeys, unit, ANY));
         if (!t) continue;
-        battle.fx('logosLexicon', { x: t.x, y: t.y, id: unit.id, target: t.id });
+        battle.fx('logosLexicon', { x: t.x, y: t.y, id: unit.id, target: t.id, cue: { talent: '1', projectile: true } });
         battle.dealDamage(unit, t, { amount: unit.s.atk * lex.scale, type: 'arts', tags: ['talent', 'logosLexicon'] });
         if (t.alive && lex.sluggish > 0) battle.applyStatus(t, 'sluggish', { duration: lex.sluggish, source: unit });
         if (lex.elemScale > 0 && hasHp(t) && t.findBuff('apoptosisBurst')) {
@@ -134,11 +134,13 @@ export default {
     /** 殁亡's execution of `e` (HP below the threshold), then the follow-up arts hit on another random enemy of his range. */
     function execute(battle, unit, e, st) {
       const left = e.hp;
-      battle.fx('logosExecute', { x: e.x, y: e.y, id: unit.id, target: e.id });
+      battle.fx('logosExecute', { x: e.x, y: e.y, id: unit.id, target: e.id, cue: { ability: 'AuraAbility', action: 'ON_BUFF_TRIGGER' } });
       battle.dealDamage(unit, e, { amount: num(b1['attack@kill_damage'], 9999999), type: 'true', canDodge: false, sourceless: true, isSkill: true, tags: ['skill', 'execute'] });
       if (e.alive) st.spared.add(e.id);   // survived (不死, 频次, 限伤 …): never tried again
       const t = battle.rng.pick(battle.enemiesInKeys(unit.rangeKeys, unit, ANY).filter((x) => x !== e));
       if (!t || !(left > 0)) return;
+      battle.fx('skillProjectile', { x: t.x, y: t.y, id: unit.id, target: t.id, origin: e.id,
+        cue: { ability: 'AuraAbility', projectile: true } });
       battle.dealDamage(unit, t, { amount: left, type: 'arts', isSkill: true, tags: ['skill', 'logosPerish'] });
       lexicon(battle, unit);
     }

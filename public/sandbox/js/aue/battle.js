@@ -12,7 +12,7 @@ import { ELEMENT } from '/vendor/aue-trial/b25523619c981cb1380928ffe96b0fcd67263
 import { BattleSummons } from '/sim/battle/summons.js';
 import { normalizeToken } from '/sim/simdata.js';
 import { normDir } from '/sim/dir.js';
-import { installLocalEnemies } from './enemies.js';
+import { installLocalEnemies, observeEnemyCasts } from './enemies.js';
 import { nativeLoadout } from './native-operators.js';
 import { canDeployOn } from '/shared/deployment.js';
 import { installEconomy } from './economy.js';
@@ -24,10 +24,51 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
   let bridge;
   const feed = [], deathQueue = [], manual = new Set(), known = new Set(), spawnState = new Map(),pending=[];
   const attackTiming = new WeakMap();
-  let additional=0;
+  let additional = 0, releaseSeq = 0;
   let killed = document.session?.killed || 0, leaked = document.session?.leaked || 0, started = false, forced = null;
   let ds;
   const { sim } = runtime;
+  let eventBatch, eventCursor = 0;
+  function captureSkillEvents(events) {
+    if (eventBatch !== events) {
+      eventBatch = events;
+      eventCursor = 0;
+    }
+    // Starts and ends both come from the native event stream, including casts ending in their own tick.
+    for (; eventCursor < events.length; eventCursor++) {
+      const event = events[eventCursor];
+      if (event.type === 'skill') feed.push(['skill', event.id, Number(!!event.active)]);
+    }
+  }
+  // Native statuses are buffs, not skill events. Diff by unit life so refreshes and stacks share one loop.
+  const statusByUnit = new WeakMap();
+  function captureStatuses() {
+    for (const raw of world.units) {
+      const previous = statusByUnit.get(raw);
+      if (!previous && !raw.buffs.length) continue;
+      const current = new Set();
+      const unit = bridge.unitOf(raw);
+      if (unit.alive && !raw.hidden) {
+        for (const buff of unit.buffs) {
+          if (buff.status) current.add(buff.status);
+          if (buff.shield > 0 || buff.shieldHits > 0) current.add('shield');
+        }
+        const flags = unit.s.flags;
+        for (const key of ['stun', 'freeze', 'sleep', 'fear', 'tremble', 'bind', 'silence', 'disarm',
+          'levitate', 'groundbind', 'stealth', 'invulnerable']) if (flags[key]) current.add(key);
+      }
+      if (previous) for (const key of previous) if (!current.has(key)) feed.push(['status', raw.id, key, 0]);
+      for (const key of current) if (!previous?.has(key)) feed.push(['status', raw.id, key, 1]);
+      if (current.size) statusByUnit.set(raw, current);
+      else statusByUnit.delete(raw);
+    }
+  }
+  function publishSpawn(raw, unit, deployment = false) {
+    spawnState.set(raw.id, raw);
+    known.add(raw.id);
+    feed.push(['spawn', unitInfo(unit)]);
+    if (deployment) feed.push(['deploy', raw.id]);
+  }
   function readTiming(u) {
     const assets = opts.assets;
     if (!assets) return null;
@@ -43,7 +84,7 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
       return duration > 0 && Number.isFinite(hit) ? { duration, hit } : null;
     };
     const skillId = u.skill?.id;
-    const hasSkillAttack = ['skchr_bpipe_2', 'skchr_bpipe_3', 'skchr_nearl2_3', 'skchr_nymph_2'].includes(skillId);
+    const hasSkillAttack = ['skchr_bpipe_2', 'skchr_bpipe_3', 'skchr_nearl2_3', 'skchr_nymph_2', 'skchr_pepe_3'].includes(skillId);
     return { base: timing(clip), skill: hasSkillAttack ? timing(anims?.skills?.[u.def.skill.index]?.loop) : null };
   }
 
@@ -69,12 +110,17 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
       dir: { configurable: true, get: () => u.u?.dir ?? dir, set: value => { dir = value; if (u.u) u.u.dir = value; } },
       removed: { configurable: true, get: () => removed, set: value => { removed = !!value; } },
       // AUE records the actual route step, including waits and forced movement.
-      moving: { get: () => u.side === 'enemy' && !!u.u && !u.u.hidden && u.u.blockedBy < 0 && u.u.anim === runtime.enemyAnim.MOVE },
+      moving: {
+        get: () => u.side === 'enemy' && !!u.u && !u.u.hidden && u.u.blockedBy < 0 && u.u.anim === runtime.enemyAnim.MOVE,
+        set: value => {
+          if (!value && u.u?.anim === runtime.enemyAnim.MOVE) u.u.anim = runtime.enemyAnim.IDLE;
+        },
+      },
       facing: { get: () => u.dir === 'LEFT' ? -1 : 1 },
       motion: { get: () => u.u?.base.motion ?? u.def?.motion ?? 'WALK' },
       route:{get:()=>{
         const raw=u.u,r=raw && bridge.c.level.routes[raw.route];
-        return r?{legs:raw.base.moveSpeed===0?[]:sim.routes.legsOf(r).map(l=>l.t==='wait'?{...l,time:l.frames/30}:l),legIdx:raw.leg,waitLeft:raw.wait/30,native:{route:raw.route,leg:raw.leg,path:raw.path.slice(),wait:raw.wait}}:null;
+        return r?{legs:u.mem.siPinned || raw.base.moveSpeed===0?[]:sim.routes.legsOf(r).map(l=>l.t==='wait'?{...l,time:l.frames/30}:l),legIdx:raw.leg,waitLeft:raw.wait/30,native:{route:raw.route,leg:raw.leg,path:raw.path.slice(),wait:raw.wait}}:null;
       },set:route=>{if(u.u && route?.native){u.u.route=route.native.route;u.u.leg=route.native.leg;u.u.path=route.native.path.slice();u.u.wait=route.native.wait;}}},
       elem:{get:()=>u.u?Object.fromEntries(Object.entries(ELEMENT).map(([name,key])=>[name,(u.s.maxEp || 1000)-(u.u.ep[key] ?? u.s.maxEp ?? 1000)])):null},
       rangeGrid:{configurable:true,get:()=>rangeOverride===undefined?(u.u?.range?.map(p=>[p.row,p.col]) ?? u.def?.raw?.rangeGrid ?? u.def?.rangeGrid ?? null):rangeOverride,
@@ -127,7 +173,11 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
     Object.defineProperty(player,'units',{get:()=>b.allyUnits});
     b.players = [player]; b.getPlayer = id => id === 0 ? player : null;
     installEconomy(b,sim,b.players);
-    b._safe = b.safe; b._ev=tuple=>feed.push(tuple);
+    b._safe = b.safe;
+    b._ev = tuple => {
+      captureSkillEvents(b.w.events);
+      feed.push(tuple);
+    };
     const after=b.after.bind(b);
     b.after=(seconds,fn,o={})=>{const timer=after(seconds,fn,o);timer.holdsBattle=!!o.holdsBattle;return timer;};
     b._handlerError=(label,unit,error)=>{throw Error(`${label} ${unit.name}: ${error.message}`);};
@@ -151,7 +201,10 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
     if(!Object.getOwnPropertyDescriptor(runtime.wrappers.ShBuff.prototype,'shieldHits'))Object.defineProperty(runtime.wrappers.ShBuff.prototype,'shieldHits',{
       get(){return this.buff.shieldHits;},set(value){sim.damage.setShieldHits(this.holder,this.buff,value);},
     });
-    b.fx = (kind,params={}) => {const {x=0,y=0,...extra}=params;feed.push(['fx',kind,x,y,extra]);};
+    b.fx = (kind, params = {}) => {
+      const { x = 0, y = 0, ...extra } = params;
+      b._ev(['fx', kind, x, y, extra]);
+    };
     b.aliveEnemies=()=>b.enemies.filter(u=>u.alive);
     b.lowestHpAllyInRange=u=>b.injuredAlliesInKeys(u.rangeKeys,u)[0] ?? null;
     b.reduceElement=(u,amount,element=null)=>{
@@ -168,7 +221,7 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
     b.pull=(u,force,o={})=>u?.u && sim.displacement.pull(b.w,b.c,u.u,force,{to:o.to,by:o.center || o.to})?1:0;
     b.pullToFront=(enemy,u,force)=>{const [dr,dc]=u.fwd;return b.pull(enemy,force,{to:{x:u.x+dc*0.5,y:u.y+dr*0.5},center:u});};
     const heal=b.heal.bind(b);
-    b.heal=(source,target,amount,o)=>{const actual=heal(source,target,amount,o);if(actual>=0.5)feed.push(['heal',target.id,Math.round(actual)]);return actual;};
+    b.heal=(source,target,amount,o)=>{const actual=heal(source,target,amount,o);if(actual>=0.5)b._ev(['heal',target.id,Math.round(actual)]);return actual;};
     b.onOwnBoard = (_ps,r,c) => b.grid.inRect(r,c);
     b.mapTile = (ps,r,c) => [r,c];
     Object.defineProperty(b, '_occ', { get: () => {
@@ -180,7 +233,7 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
       const u = enrich(piece || originalUnit(raw), meta.operators[raw.key]);
       if (raw.kind === sim.KIND.ENEMY) {
         const detail = meta.enemies[raw.key];
-        if (detail) { u.defId = detail.raw.key; u.def = ds.getEnemy(u.defId); u.tag = detail.spawn.tag; u.mods = detail.spawn.mods; u.mem.siLocalEnemy=detail.local; }
+        if (detail) { u.defId = detail.raw.key; u.def = ds.getEnemy(u.defId); u.tag = detail.spawn.tag; u.mods = detail.spawn.mods; u.mem.siLocalEnemy=detail.local; u.mem.siPinned=detail.pinned; }
       }
       return u;
     };
@@ -251,10 +304,7 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
         // A new deployment can block immediately. Its first normal swing waits for the landing.
         if (!o.restoring) raw.atkCd = Math.max(raw.atkCd, Math.round(DEPLOY_ANIM_TIME * 30) - 1);
       }
-      feed.push(['spawn', unitInfo(u)]);
-      if (!o.restoring) feed.push(['deploy', u.id]);
-      known.add(raw.id);
-      spawnState.set(raw.id, raw);
+      publishSpawn(raw, u, !o.restoring);
       const talent = operatorTalentMods(u.def.raw?.customTalent);
       if (Object.keys(talent).length) {
         const oldMax = sim.attrs.statsOf(raw).maxHp;
@@ -286,7 +336,7 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
       }
       const u=new runtime.wrappers.ShUnit(b,{kind,key,ownerId:0,def,ownerUnit:input.ownerUnit,pieceId:sim.reserveIds(b.w,1)});
       b.pieces.set(`0|${key}`,u);enrich(u,{chessId:def.id,uid:input.uid,saved:{row,col,dir:input.dir},native});
-      if(def.skill && !native && !input.ownerUnit?.nativeTokenDefs[def.id])b.c.behaviors.skills[def.skill.id]=runtime.specs.SPEC_BEHAVIOR;
+      if(def.skill && !native && !input.ownerUnit?.nativeTokenDefs[def.id])b.c.behaviors.skills[def.skill.id]=built.skillBehavior;
       return u;
     };
     b.tokenDef=(id,owner)=>ds.getToken(id,owner?.defId,owner?.def?.loadout);
@@ -307,6 +357,10 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
       if(Number(o.duration)>0)b.after(Number(o.duration),()=>{if(unit.alive)b.retreat(unit,{reason:'expired',permanent:true});},{owner:unit});
       return unit;
     };
+    sim.bus.on(b.w, 'enter', ({ unit }) => {
+      // Native summons enter outside _deploy, before the engine runs their passive skills.
+      if (!known.has(unit.id)) publishSpawn(unit, b.unitOf(unit), true);
+    });
     sim.bus.on(b.w,'beforeAttack',({attacker}) => { b.unitOf(attacker).lastAttackAt=b.time; });
     b.on('skillStart', ({ unit, skill, reason }) => {
       // 怵然震爆是主动施法，已有普攻的冷却不延后技能起手。
@@ -314,14 +368,19 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
         const landing = Math.ceil((DEPLOY_ANIM_TIME - (b.time - unit.deployedAt)) * 30);
         unit.u.atkCd = Math.max(0, landing);
       }
-      feed.push(['skill', unit.id, 1]);
+      captureSkillEvents(b.w.events);
     });
-    b.on('skillEnd',({unit})=>feed.push(['skill',unit.id,0]));
     sim.bus.on(b.w,'burstStart',({target,element})=>b.fx('burst',{x:target.x,y:target.y,id:target.id,element:{SANITY:'neural',WATER:'erosion',FIRE:'burn',DARK:'apoptosis',ANGER:'angers'}[element]}));
     sim.bus.on(b.w,'damaged',ctx => {
       const source = ctx.credit || ctx.source;
       if (source && ctx.target.kind === sim.KIND.ENEMY) b.unitOf(source).stats.dmg += ctx.amount;
-      feed.push(['dmg',ctx.target.id,Math.round(ctx.amount),ctx.type]);
+      const event = ['dmg', ctx.target.id, Math.round(ctx.amount), ctx.type];
+      if (source && ctx.dmg?.isSkill) {
+        const skill = b.unitOf(source)?.skill;
+        if (skill) event.push(false, { source: source.id, skill: skill.id,
+          pathSource: ctx.dmg.tags?.includes('aphris:beam') ? source.id : undefined });
+      }
+      b._ev(event);
     },{priority:Infinity});
     sim.bus.on(b.w,'death',ctx => {
       if (!manual.has(ctx.unit)) deathQueue.push(ctx);
@@ -332,6 +391,9 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
     installLocalEnemies(b);
     b.on('enemySpawn',({enemy})=>{
       const detail=meta.enemies[enemy.u.key],saved=detail?.spawn.runtime;
+      // AUE's enemy base builder omits this stat. Set it before the first regen tick.
+      const regen=b.c.enemies[enemy.u.key]?.hpRecoveryPerSec;
+      if(Number.isFinite(regen))enemy.u.base.hpRecoveryPerSec=regen;
       if(detail?.raw.hitArea)enemy.u.hitArea=sim.body.normHitArea(detail.raw.hitArea);
       if(detail?.raw.staticBody)b.addBuff(enemy,{key:'si:staticBody',flags:{staticBody:true}});
       if(detail?.pinned)enemy.u.ab['@held']=b.w.frame;
@@ -341,14 +403,22 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
   }
   const built = await createBattleContent(document,source,runtime,{...opts,attachBridge:attach});
   ds = built.ds;
+  built.content.behaviors.foes = observeEnemyCasts(built.content.behaviors.foes, built.content, built.meta, (raw, slot, duration) => {
+    const unit = bridge.unitOf(raw);
+    if (!known.has(raw.id)) publishSpawn(raw, unit);
+    unit.skillAnimUntil = bridge.time + .5;
+    feed.push(['cast', raw.id, slot, duration]);
+  });
   built.content.behaviors.operatorAttackTiming = raw => {
     const timing = attackTiming.get(raw);
     return (raw.skill?.active && timing?.skill) || timing?.base;
   };
   built.content.behaviors.operatorRelease = (raw, swing) => {
+    captureSkillEvents(bridge.w.events);
     const kind = bridge.unitOf(raw)?.profile.projectile || 'none';
+    const attackId = ++releaseSeq;
     for (const [index, target] of swing.targets.entries()) {
-      feed.push(['atk', raw.id, target, kind, { nativeRelease: true, extraTarget: index > 0, skillAttack: !!swing.mods.skill }]);
+      feed.push(['atk', raw.id, target, kind, { nativeRelease: true, attackId, extraTarget: index > 0, skillAttack: !!swing.mods.skill }]);
     }
   };
   const gameData={...(getSimData() || {})};
@@ -366,10 +436,11 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
   }
   const score=createDamageScore({now:()=>bridge.time,allies:()=>bridge.allyUnits,on:(...a)=>bridge.on(...a),off:h=>bridge.off(h)},document.session?.score);
   function sync(blasts = []) {
+    captureSkillEvents(world.events);
     for (const raw of world.units) {
       const u=bridge.unitOf(raw);
-      spawnState.set(raw.id,raw);
-      if (!known.has(u.id)) { known.add(u.id); feed.push(['spawn',unitInfo(u)]); }
+      if (!known.has(raw.id)) publishSpawn(raw, u);
+      else spawnState.set(raw.id, raw);
     }
     for (const ctx of deathQueue.splice(0)) {
       const u=bridge.unitOf(ctx.unit);
@@ -388,6 +459,7 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
             began.add(event.id);
             feed.push(['wind', event.id, event.target, kind, {
               releaseAt: bridge.time + event.wind / 30, interval: event.interval / 30,
+              skillAttack: raw.swing ? !!raw.swing.mods?.skill : undefined,
             }]);
           }
         } else {
@@ -412,13 +484,18 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
     get reason(){return forced || (world.result===1?'cleared':world.result===0?'forced':null);},
     start(){started=true;}, step(){
       if(api.finished)return;
+      captureSkillEvents(world.events);
       if(world.result===1)world.result=-1;
       while(pending.length && pending[0].time<=api.time){const s=pending.shift();runtime.spawner.spawnEnemy(world,built.content,s.action,world.frame,-1);}
       // Native movement has a 0.1 lower bound. Use its per-frame held-placement
       // marker for pinned sandbox units; they can still attack, block and slide.
       for(const u of world.units) {
         const enemy = built.meta.enemies[u.key];
-        if (enemy?.pinned || (enemy?.local && bridge.unitOf(u).pauseUntil > api.time)) u.ab['@held'] = world.frame;
+        if (!enemy) continue;
+        const flags = sim.attrs.statsOf(u).flags;
+        if ((enemy.pinned && !flags.fear && !flags.attract) || (enemy.local && bridge.unitOf(u).pauseUntil > api.time)) {
+          u.ab['@held'] = world.frame;
+        }
       }
       const blasts = world.blasts.filter((blast) => blast.left <= 1);
       sim.step(world,built.content,[]);sync(blasts);
@@ -452,8 +529,8 @@ export async function prepareBattle(document, source, runtime, opts = {}) {
       for(let i=0;i<action.count;i++)pending.push({action,time:(input.time || 0)+i*action.interval,seq:additional++});
       pending.sort((a,b)=>a.time-b.time || a.seq-b.seq);return pending.at(-1);
     },
-    snapshot(){const units=api.units.filter(u=>!u.hidden);return appendReadouts({fieldId:'sandbox',t:api.time,units:units.map(u=>unitTuple(u,api.time)),dp:Math.floor(bridge.players[0].dp),killed,total:api.total,resolved:killed+leaked},units,bridge.allyUnits);},
-    drainEvents(){return feed.splice(0);},
+    snapshot(){const units=api.units.filter(u=>!u.hidden);return appendReadouts({fieldId:'sandbox',t:api.time,units:units.map(u=>unitTuple(u,api.time)),dp:Math.floor(bridge.players[0].dp),killed,total:api.total,resolved:killed+leaked},units,bridge.allyUnits,bridge);},
+    drainEvents(){captureSkillEvents(world.events);captureStatuses();return feed.splice(0);},
     fieldMeta(){return {fieldId:'sandbox',kind:'normal',rect:bridge.rect,stageId:document.stage.id,units:api.units.map(unitInfo),players:[{playerId:0,side:'L',mirror:false}],flags:bridge.flags};},
     close(){score.stop();feed.length=0;},
   };

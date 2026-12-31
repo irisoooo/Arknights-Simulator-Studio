@@ -7,13 +7,24 @@ export const FX_LIST_URL = '/data/local-fx.json';
 
 let listPromise = null;
 
+// Retry interrupted reads and temporary server errors before the loader caches a failed result.
+export async function fetchFx(fetchFn, url) {
+  try {
+    const res = await fetchFn(url);
+    if (res && res.status !== 408 && !(res.status >= 500)) return res;
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+  }
+  return fetchFn(url);
+}
+
 /** The file list (null when absent or unreadable). */
 export function loadFxList(fetchFn = globalThis.fetch) {
   if (!listPromise) {
     listPromise = (async () => {
       if (typeof fetchFn !== 'function') return null;
       try {
-        const res = await fetchFn(FX_LIST_URL);
+        const res = await fetchFx(fetchFn, FX_LIST_URL);
         if (!res || !res.ok) return null;
         const j = await res.json();
         return j && typeof j === 'object' ? j : null;

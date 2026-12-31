@@ -59,9 +59,9 @@ export function nativeEnemy(raw, mods, runtime) {
     (talents[key.slice(0, dot)] ??= {})[key.slice(dot + 1)] = value;
   }
   let def = { name: raw.name, maxHp: s.maxHp * mul('hpMul'), atk: s.atk * mul('atkMul'), def: s.def * mul('defMul'), res: s.res * mul('resMul'),
-    moveSpeed: s.moveSpeed * mul('speedMul'), baseAttackTime: s.bat, hpRegen:s.hpRecoveryPerSec, aspd: s.aspd, blockCnt: s.blockCnt, rangeRadius: s.rangeRadius,
+    moveSpeed: s.moveSpeed * mul('speedMul'), baseAttackTime: s.bat, hpRecoveryPerSec: s.hpRecoveryPerSec, aspd: s.aspd, blockCnt: s.blockCnt, rangeRadius: s.rangeRadius,
     applyWay: raw.applyWay, motion: s.motion, dmgType: s.dmgType, levelType: raw.rank, lifePointReduce: s.lpr ?? 1,
-    massLevel: s.massLevel, tauntLevel: s.tauntLevel, immune: Object.entries(s.immunities || {}).filter(([,v])=>v).map(([k])=>({frozen:'freeze',levitate:'levitate'}[k] || k)),
+    massLevel: s.massLevel, tauntLevel: s.tauntLevel, immune: Object.entries(s.immunities || {}).filter(([,v])=>v).map(([k])=>({frozen:'freeze',feared:'fear',levitate:'levitate'}[k] || k)),
     // The local -1 timer sentinel is unused by attack/SP skills. Native timers
     // are always nonnegative; SP retains the actual attack-trigger condition.
     talents, skills: (raw.skills || []).map(s => ({ key: s.prefabKey, cooldown: Math.max(0,s.cooldown || 0), initCooldown: Math.max(0,s.initCooldown || 0), sp: s.spCost, bb: s.bb ?? flattenBlackboard(s.blackboard) })),
@@ -82,8 +82,12 @@ export function registerSpawn(content,meta,ds,runtime,spawn) {
   input ??= pinned?{start:spawn.pos,end:spawn.pos,checkpoints:[]}:routes[spawn.routeIndex ?? 0];
   if(!input)throw Error('出生缺少路线或位置');
   if(spawn.pos)input={...input,start:spawn.pos};
-  if(!input.end && pinned)input={...input,end:input.start};
-  const alias=`si:enemy:${Object.keys(meta.enemies).length}`,def=nativeEnemy(raw,pinned?{...spawn.mods,speedMul:0}:spawn.mods,runtime);
+  // A control effect may expire during tickBuffs, after the hold check but before movement.
+  // An idle spawn must never reach a synthetic goal on that frame.
+  if(pinned)input={...input,end:input.start,checkpoints:[{type:'WAIT',time:99999}]};
+  // Old sandbox saves used zero speed to mark stationary placement. Keep natural speed for forced movement.
+  const mods = pinned && spawn.mods?.speedMul === 0 ? { ...spawn.mods, speedMul: 1 } : spawn.mods;
+  const alias=`si:enemy:${Object.keys(meta.enemies).length}`,def=nativeEnemy(raw,mods,runtime);
   const index=content.level.routes.length;
   content.level.routes.push(routeOf(input));content.enemies[alias]=def;
   meta.enemies[alias]={raw,spawn,route:input,pinned,local:!!def.localCompatibility};
@@ -146,10 +150,24 @@ export async function createBattleContent(document, source, runtime, { mode = 'l
     for(const unit of b.pieces.values())if(unit.kind==='token' && !unit._siKitInstalled)b._setupUnit(unit);
     runtime.tokens.install(b);
   });
-  const specBehavior=Object.values(kb.skills)[0];
-  if(specBehavior)for(const e of Object.values(meta.entries))for(const s of e.def.raw.skills || [])kb.skills[s.skillId || s.id]=specBehavior;
+  const fallback = runtime.specs.SPEC_BEHAVIOR;
+  const skillBehavior = {
+    ...fallback,
+    trigger({ self, kind }) {
+      const battle = runtime.specs.battles.get(self);
+      const unit = battle?.unitOf(self);
+      const rule = unit?.skill?.spec?.trigger ?? unit?.def?.skill?.trigger;
+      if ((typeof rule === 'string' ? rule : rule?.rule) === 'SP_FULL') return 'ready';
+      const def = unit?.skill?.def;
+      if (def?.alchemy) return def.alchemy.at === 'enemy' ? 'attack' : 'ready';
+      return kind === 'instant' || (battle && runtime.sim.traits.traitOf(battle.c, self).noAttack) ? 'ready' : 'attack';
+    },
+  };
+  for (const entry of Object.values(meta.entries)) {
+    for (const skill of entry.def.raw.skills || []) kb.skills[skill.skillId || skill.id] = skillBehavior;
+  }
   const originalWorld=kb.world;
   kb.world=(w,c)=>{w.frame=Math.max(0,Math.round((document.session?.time || 0)*30));originalWorld(w,c);};
   content.behaviors = { ...kb, skills:{...runtime.skillDefs.skillBehaviors,...kb.skills}, foes: runtime.foes.foeBehaviors };
-  return { content, meta, ds };
+  return { content, meta, ds, skillBehavior };
 }

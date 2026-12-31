@@ -1,6 +1,6 @@
 import { TERRAIN, paintTile, ROWS, COLS } from '../../sandbox/js/battlefield.js';
 import { newLevel } from "../../../shared/level.js";
-import { LEVEL_SURFACES, tileArtKey, tileSurface } from '../../../shared/level-art.js';
+import { LEVEL_SURFACES, surfacesForTerrain, tileArtKey, tileSurface } from '../../../shared/level-art.js';
 import { assets } from '../../js/assets.js';
 import { loadBoardArt } from '../../js/render/boardArt.js';
 import { resolveUvTable, SOURCES } from '../../js/render/board3d/atlas.js';
@@ -21,8 +21,8 @@ export function parseStageImport(text, validateStage, routes = []) {
   const value = input?.stage || input;
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('地图 JSON 必须是对象');
   if (!Array.isArray(value.rows) || value.rows.length !== ROWS
-    || value.rows.some((r) => typeof r !== 'string' || r.length !== COLS || /[^rfhX#SE]/.test(r))) {
-    throw new Error(`地图必须是 ${ROWS} 行、每行 ${COLS} 个地形字符（r f h X # S E）`);
+    || value.rows.some((r) => typeof r !== 'string' || r.length !== COLS || /[^rfhX#SFE]/.test(r))) {
+    throw new Error(`地图必须是 ${ROWS} 行、每行 ${COLS} 个地形字符（r f h X # S F E）`);
   }
   const R = value.rect;
   if (!R || Object.keys(R).length !== 4 || !['r0', 'r1', 'c0', 'c1'].every((k) => Number.isInteger(R[k]))
@@ -43,8 +43,8 @@ export function parseStageImport(text, validateStage, routes = []) {
 export class LevelTerrainEditor {
   constructor(host, controls, api) {
     this.host = host; this.controls = controls; this.api = api;
-    this.brush = null; this.artBrush = null; this.rectEditing = false; this.drag = null;
-    this.swatches = null; this.artOpen = false;
+    this.terrainType = 'r'; this.brush = null; this.artBrush = null; this.rectEditing = false; this.drag = null;
+    this.swatches = null; this.artOpen = true;
     this.cells = [];
     const tiles = [];
     for (let r = ROWS - 1; r >= 0; r--) for (let c = 0; c < COLS; c++) {
@@ -95,11 +95,13 @@ export class LevelTerrainEditor {
   }
 
   artControls() {
-    const options = Object.entries(LEVEL_SURFACES).filter(([id]) => this.swatches?.[id]);
+    if (this.terrainType === '#') return '';
+    const options = surfacesForTerrain(this.terrainType).filter(id => this.swatches?.[id])
+      .map(id => [id, LEVEL_SURFACES[id]]);
     options.push(['default', '恢复默认']);
     return `<div class="lv-brushes">${options.map(([id, label]) =>
       `<button type="button" class="lv-brush lv-art-brush${this.artBrush === id ? ' is-on' : ''}" data-art-brush="${id}" aria-pressed="${this.artBrush === id}"><i aria-hidden="true" style="${esc(this.swatches?.[id] || '')}"></i><span>${label}</span></button>`).join('')}</div>
-      <p class="lv-hint">${this.swatches === null ? '正在加载本机素材…' : options.length === 1 ? '本机地图素材不可用。' : '选材质后在地块上绘制，可撤销。'}</p>`;
+      <p class="lv-hint">${this.swatches === null ? '正在加载本机素材…' : options.length === 1 ? '本机地图素材不可用。' : '仅在同类地块上绘制。'}</p>`;
   }
 
   renderControls() {
@@ -107,7 +109,7 @@ export class LevelTerrainEditor {
     this.artOpen = this.controls.querySelector('.lv-art-panel')?.open ?? this.artOpen;
     this.controls.innerHTML = `<h2>地形</h2><div class="lv-brushes">${TERRAIN.map((t) =>
       `<button type="button" class="lv-brush ${t.cls}${this.brush === t.g ? ' is-on' : ''}" data-brush="${esc(t.g)}" title="${esc(t.hint)}" aria-pressed="${this.brush === t.g}">${t.ico}<span>${t.label}</span></button>`).join('')}</div>
-      <details class="lv-art-panel"${this.artOpen ? ' open' : ''}><summary>地块美术</summary><div class="lv-art-options">${this.artControls()}</div></details>
+      <details class="lv-art-panel"${this.artOpen ? ' open' : ''}${this.terrainType === '#' ? ' hidden' : ''}><summary>${TERRAIN.find(t => t.g === this.terrainType).label}美术</summary><div class="lv-art-options">${this.artControls()}</div></details>
       <div class="lv-row"><button class="lv-btn${this.rectEditing ? ' is-on' : ''}" data-terrain="rect">调整部署区</button>
       <button class="lv-btn" data-terrain="pave">重铺部署区</button></div>
       <div class="lv-rect-fields">${['r0', 'r1', 'c0', 'c1'].map((k) => `<label>${k}<input type="number" data-rect="${k}" min="0" max="${k[0] === 'r' ? ROWS - 1 : COLS - 1}" step="1" value="${R[k]}"></label>`).join('')}</div>
@@ -124,6 +126,7 @@ export class LevelTerrainEditor {
   }
 
   renderMap() {
+    this.api.onMap?.();
     const stage = this.api.level().stage, R = stage.rect;
     for (const cell of this.cells) {
       const r = Number(cell.dataset.r), c = Number(cell.dataset.c), glyph = stage.rows[r][c];
@@ -170,16 +173,30 @@ export class LevelTerrainEditor {
     } else if (!this.rectEditing) this.api.onTile(pos);
   }
 
+  previewTile(pos) {
+    if (this.drag || this.rectEditing) return;
+    if (!this.brush && !this.artBrush) return this.api.onTile(pos);
+    this.api.begin();
+    this.drag = { last: pos };
+    try { this.paint(pos); } finally { this.drag = null; this.api.commit(); this.api.refresh(); }
+  }
+
   paint(to) {
     let [r, c] = this.drag.last;
     const dr = Math.abs(to[0] - r), dc = Math.abs(to[1] - c);
     const sr = r < to[0] ? 1 : -1, sc = c < to[1] ? 1 : -1;
     let error = dc - dr, stage = this.api.level().stage;
     const art = { ...stage.art };
+    const allowed = surfacesForTerrain(this.brush ?? this.terrainType);
     for (;;) {
-      if (this.artBrush === 'default' || (this.brush === '#' && stage.rows[r][c] !== '#')) delete art[tileArtKey(r, c)];
-      else if (this.artBrush && stage.rows[r][c] !== '#') art[tileArtKey(r, c)] = this.artBrush;
-      if (this.brush !== null) stage = paintTile(stage, r, c, this.brush);
+      const key = tileArtKey(r, c), glyph = stage.rows[r][c];
+      if (this.artBrush && glyph === this.terrainType) {
+        if (this.artBrush === 'default') delete art[key];
+        else if (allowed.includes(this.artBrush)) art[key] = this.artBrush;
+      } else if (this.brush !== null && glyph !== this.brush) {
+        if (!allowed.includes(art[key])) delete art[key];
+        stage = paintTile(stage, r, c, this.brush);
+      }
       if (r === to[0] && c === to[1]) break;
       const twice = error * 2;
       if (twice > -dr) { error -= dr; c += sc; }
@@ -239,7 +256,13 @@ export class LevelTerrainEditor {
     const brush = e.target.closest('[data-brush]');
     if (brush) {
       this.finishGesture(); this.api.activate();
-      this.brush = this.brush === brush.dataset.brush ? null : brush.dataset.brush;
+      const glyph = brush.dataset.brush;
+      if (this.terrainType !== glyph) {
+        const panel = this.controls.querySelector('.lv-art-panel');
+        if (panel) panel.open = true;
+      }
+      this.terrainType = glyph;
+      this.brush = this.brush === glyph ? null : glyph;
       this.artBrush = null;
       this.rectEditing = false; this.renderControls(); this.renderMap(); return;
     }
@@ -251,9 +274,14 @@ export class LevelTerrainEditor {
         this.renderControls(); this.renderMap();
       } else if (action === 'pave') this.api.change(() => {
         let stage = this.api.level().stage;
+        const art = { ...stage.art }, allowed = surfacesForTerrain('r');
         const R = stage.rect;
-        for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) stage = paintTile(stage, r, c, 'r');
-        this.api.level().stage = stage;
+        for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) {
+          const key = tileArtKey(r, c);
+          if (stage.rows[r][c] !== 'r' && !allowed.includes(art[key])) delete art[key];
+          stage = paintTile(stage, r, c, 'r');
+        }
+        this.api.level().stage = { ...stage, art };
       });
       else if (action === 'reset' && confirm('恢复新关卡的默认地形与部署区？路线和波次会保留。')) this.api.change(() => {
         const blank = newLevel({ rows: ROWS, cols: COLS }).stage;

@@ -299,7 +299,7 @@ export class FxGL {
       const mat = it.mat;
       const kind = it.kind;
       const rec = this.program(kind, mat);
-      if (!rec) continue;
+      if (!rec) { frame.trace?.('skipped', it.effect, 'program'); continue; }
       const plan = this._plan(rec, mat);
       // textures first: a draw whose texture is still loading is skipped (no white flash)
       let ready = true;
@@ -307,9 +307,12 @@ export class FxGL {
         e.glTex = e.key ? this.texture(e.key, frame.half) : e.fallback;
         if (!e.glTex) { ready = false; break; }
       }
-      if (!ready) continue;
+      if (!ready) { frame.trace?.('skipped', it.effect, 'texture'); continue; }
       let mesh = null;
-      if (kind === 'mesh') { mesh = this.mesh(it.meshKey); if (!mesh || !mesh.sub[it.submesh]) continue; }
+      if (kind === 'mesh') {
+        mesh = this.mesh(it.meshKey);
+        if (!mesh?.sub[it.submesh]) { frame.trace?.('skipped', it.effect, 'mesh'); continue; }
+      }
       if (rec !== lastProg) {
         gl.useProgram(rec.prog);
         lastProg = rec;
@@ -392,6 +395,8 @@ export class FxGL {
         this.stats.tris += it.count / 3;
       }
       this.stats.draws++;
+      if (it.effect?.handle) it.effect.handle.drawn = true;
+      frame.trace?.('drawn', it.effect);
     }
     gl.bindVertexArray(null);
     gl.depthMask(true);

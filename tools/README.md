@@ -34,6 +34,16 @@ node tools/build-enemy-library.mjs
 
 ## 素材与音乐
 
+用 `npm run assets:check` 检查本机特效清单、预制体依赖和技能音效。发布前执行严格检查并保存报告。缺文件、索引错配和已知技能映射缺口分别报告。新提取的清单会记录两个索引文件的校验值。
+
+```bash
+npm run assets:check -- --strict --json=battle-assets.json
+python tools/local-extract/battle_sfx.py --source "<本机 sound_beta_2 目录>" --report battle-assets.json
+node tools/check-battle-assets.mjs --apply
+```
+
+提取脚本使用项目的 Python 提取环境，只按报告匹配本机已有的战斗音效。若本机缓存里有音效银行数据，`--apply` 会登记已安装且能匹配到技能的音效。用 `node tools/exercise-cold-fx.mjs` 复测沙盒和关卡的首次绘制。
+
 [素材下载说明](assets/README.md)介绍 `npm run assets` 的目录、下载策略和中断恢复方式；[背景音乐说明](../content/music/README.md)介绍项目使用的 OGG 曲目及循环标签。
 
 素材导入与客户端提取的前提、命令及写入位置见[可选素材补全](../README.md#可选素材补全)。`import-assets.mjs` 只复制素材与兼容索引；`setup.mjs --local --game` 使用项目内的 Python 环境提取美术和当前牌库使用的官方特效，客户端目录必须明确指定。启动器的 `assets/readiness.mjs` 只统计现有文件，不安装或提取素材。

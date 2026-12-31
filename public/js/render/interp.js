@@ -158,7 +158,22 @@ export function normalizeSnapshot(snap) {
       (standCut || (standCut = new Map())).set(e[0], e[1]);
     }
   }
-  return { t, units, down, ammo, wolves, coins, energy, charges, layers, neg, stand, standCut, raw: snap };
+  let recoverySp = null, fxPaths = null;
+  for (const row of Array.isArray(snap.spRecovery) ? snap.spRecovery : []) {
+    if (!Array.isArray(row)) continue;
+    const [id, progress, rate] = row;
+    if (units.has(id) && Number.isFinite(progress) && Number.isFinite(rate)) {
+      (recoverySp ||= new Map()).set(id, [progress, Math.max(0, rate)]);
+    }
+  }
+  for (const row of Array.isArray(snap.fxPaths) ? snap.fxPaths : []) {
+    if (!Array.isArray(row)) continue;
+    const [id, tiles, relays] = row;
+    if (units.has(id) && Array.isArray(tiles) && tiles.every(p => Number.isInteger(p?.[0]) && Number.isInteger(p?.[1]))) {
+      (fxPaths ||= new Map()).set(id, { tiles, relays: Array.isArray(relays) ? relays : [] });
+    }
+  }
+  return { t, units, down, ammo, wolves, coins, energy, charges, layers, neg, stand, standCut, recoverySp, fxPaths, raw: snap };
 }
 
 /**
@@ -342,6 +357,20 @@ export class SnapshotBuffer {
     return Number.isFinite(time) && i < s.length ? s[i].t : NaN;
   }
 
+  /** Local AUE charge, including the fraction earned between fixed 30 Hz ticks. */
+  recoverySp(id, time) {
+    const snap = this.snaps.at(-1);
+    const unit = snap?.units.get(id);
+    const recovery = snap?.recoverySp?.get(id);
+    if (!recovery || !unit || !(unit[6] > 0)) return null;
+    const elapsed = Number.isFinite(time) ? clamp(time - snap.t, 0, 1 / 30) : 0;
+    return clamp(recovery[0] + elapsed * recovery[1], 0, unit[6]);
+  }
+
+  fxPath(id) {
+    return this.snaps.at(-1)?.fxPaths?.get(id) ?? null;
+  }
+
   fieldEffectsAt(time = this.renderT) {
     if (!this.snaps.length || !Number.isFinite(time)) return null;
     const effects = this.snaps[Math.max(0, this._indexAt(time))].raw.fieldEffects;
@@ -440,7 +469,7 @@ export class SnapshotBuffer {
    * before `time`, so the caller can skip its stale cosmetics (render/app.js: a late form fx switches the model without
    * replaying its telegraph and with its closing clip shortened).
    */
-  takeEvents(time = this.renderT, out = [], dropCosmeticBefore = null, late = null) {
+  takeEvents(time = this.renderT, out = [], dropCosmeticBefore = null, late = null, stamps = null) {
     if (!this.events.length || !Number.isFinite(time)) return out;
     let n = 0;
     while (n < this.events.length && this.events[n].t <= time) n++;
@@ -453,6 +482,7 @@ export class SnapshotBuffer {
         if (late) late.set(e.ev, time - e.t);
       }
       out.push(e.ev);
+      if (stamps) stamps.push(e.t);
     }
     const rest = list.length - n;
     list.copyWithin(0, n);

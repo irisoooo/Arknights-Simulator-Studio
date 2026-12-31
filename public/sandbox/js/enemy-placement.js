@@ -4,7 +4,7 @@
 // 批量选择的命中判定。视图与抽屉由调用方通过 `host` 注入，本模块不 import HUD。
 //
 // 投放方式的语义（唯一来源）：
-//   点地放置 = 选中敌人后点地板，就地钉住（speedMul 0，不移动、只攻击）。
+//   点地放置 = 选中敌人后点地板，就地钉住（停止自主行进，仍可受控制移动）。
 //   画路线   = 选中敌人后点起点、中继、终点；落点后沿路线行进。
 // 红门只是普通格子：想从红门出发，就画路线时把起点点在红门上。
 
@@ -25,7 +25,7 @@ export const STOP_AT_END = 99999;
  * @param {object} deps 纯数据依赖
  */
 export function createEnemyPlacement(host, deps) {
-  const { ENEMIES, PINNED_MODS, gatesOf, ENEMY_HIT_RADIUS = 0.6 } = deps;
+  const { ENEMIES, gatesOf, ENEMY_HIT_RADIUS = 0.6 } = deps;
   const state = host.state;
   const warn = host.warn;
 
@@ -70,7 +70,7 @@ export function createEnemyPlacement(host, deps) {
     const ui = state().ui;
     const pick = ENEMIES[ui.enemyIndex];
     if (!pick) return warn('先在面板里选一个敌人', true);
-    const e = host.placeEnemy(pick.key, { pos: [row, col], mods: { ...(pick.mods || {}), ...PINNED_MODS } });
+    const e = host.placeEnemy(pick.key, { pos: [row, col], mods: { ...pick.mods } });
     if (!e) return warn('刷怪失败（这一格可能被占了）', true);
     host.saveLocal();
     host.sfxBattle('deploy', { unitKey: `spawn:${e.id}` });

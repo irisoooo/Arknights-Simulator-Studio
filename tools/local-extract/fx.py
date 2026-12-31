@@ -2928,13 +2928,21 @@ def crawl_units(ab_root, cabs, unit_ids, gd, eff, enemy_idx, token_idx, log):
             if code:
                 sids |= {k for k in skill_roots if k.startswith(f'skchr_{code}_')}
             sids = {skill(sid) for sid in sorted(sids)} - {None}
-            for sid in sids:                     # no mode in the skill's data: the unit's mode named after the skill
-                m = re.match(r'skchr_.+_(\d+)$', sid)
-                names = [str(x.get('name') or '').lower() for x in u['modes']]
-                if sid in skills and skills[sid]['mode'] is None and m and f's{m.group(1)}' in names:
-                    skills[sid]['mode'] = names.index(f's{m.group(1)}')
-                    skills[sid]['modeBy'] = 'name'
             u['skills'] = {sid: skills[sid] for sid in sorted(sids) if sid in skills}
+            names = [str(x.get('name') or '').lower() for x in u['modes']]
+            explicit = {entry['mode'] for entry in u['skills'].values() if entry.get('modeBy') == 'data'}
+            for sid, entry in u['skills'].items():
+                if entry['mode'] is not None:
+                    continue
+                m = re.match(r'skchr_.+_(\d+)$', sid)
+                if not m:
+                    continue
+                name = next((x for x in (f's{m.group(1)}', f'sk{m.group(1)}') if x in names), None)
+                if not name:
+                    continue
+                mode = names.index(name)
+                if mode not in explicit:
+                    u['skills'][sid] = {**entry, 'mode': mode, 'modeBy': 'name'}
             # an enemy's own skills (their nodes in its prefab; keys like `1` repeat across enemies: not in index.skills)
             for key, entry in sorted(enemy_skills(env, found_skills).items()):
                 u['skills'].setdefault(key, entry)
@@ -2984,7 +2992,8 @@ def crawl_units(ab_root, cabs, unit_ids, gd, eff, enemy_idx, token_idx, log):
     if skills:
         with_roles = [s for s, e in skills.items() if e['uses']]
         mode_only = [s for s, e in skills.items() if not e['uses'] and e['mode'] is not None]
-        by_name = [s for s, e in skills.items() if e.get('modeBy') == 'name']
+        by_name = [(uid, sid) for uid, unit in units.items() for sid, e in unit['skills'].items()
+                   if e.get('modeBy') == 'name']
         none = [s for s, e in skills.items() if not e['uses'] and e['mode'] is None and not e['effects']]
         open_keys = {s: e['unclassified'] for s, e in skills.items() if e['unclassified']}
         log(f'fx: {len(skills)} skills: {len(with_roles)} with effect roles, {len(mode_only)} drawn by the mode they switch '
@@ -3191,6 +3200,16 @@ def export_fx(ab_root, out_root, manifest, log, selection='sample', keys=None, j
     fx_manifest = Path(fx_manifest) if fx_manifest else root / 'data' / FX_MANIFEST
     jobs = max(1, jobs or min(8, os.cpu_count() or 2))
     out = Path(out_root) / FX_SUB
+    client = client_version(ab_root)
+    previous_index = _read_json(out / 'index.json') if keys else None
+    if keys and (out / 'index.json').is_file() and (
+        not isinstance(previous_index, dict)
+        or previous_index.get('format') != 'fx-index'
+        or previous_index.get('version') != INDEX_VERSION
+        or not client
+        or (previous_index.get('source') or {}).get('client') != client
+    ):
+        raise RuntimeError('无法确认旧特效索引与当前客户端同版。请先用 --only fx --fx-set used 完整提取。')
     out.mkdir(parents=True, exist_ok=True)
     timings = {}
 
@@ -3198,7 +3217,7 @@ def export_fx(ab_root, out_root, manifest, log, selection='sample', keys=None, j
     cabs = scan_cabs(ab_root)
     eff = container_index(ab_root, EFFECT_GLOBS, root / '.cache/fx/effects.json', jobs, log)
     timings['index'] = time.time() - t0
-    log(f'fx: {len(eff)} effect prefabs in the client ({client_version(ab_root)}), {len(cabs)} bundle CABs scanned')
+    log(f'fx: {len(eff)} effect prefabs in the client ({client}), {len(cabs)} bundle CABs scanned')
 
     t0 = time.time()
     gd = game_data(root)
@@ -3265,7 +3284,7 @@ def export_fx(ab_root, out_root, manifest, log, selection='sample', keys=None, j
         'fx/mesh': {k: {'path': url(v['file']), 'kind': 'FxMesh', 'verts': v['verts']} for k, v in meshes.items()},
     }
     tex_all, set_name = dict(textures), 'keys' if keys else selection
-    prev = _read_json(out / 'index.json') if keys else None
+    prev = previous_index
     if isinstance(prev, dict) and prev.get('format') == 'fx-index' and prev.get('version') == INDEX_VERSION:
         # a --fx-keys run: these prefabs replace their earlier copies; the earlier set's units, skills, prefabs stay
         units, projectiles, skills, skins = (prev.get(x) or {} for x in ('units', 'projectiles', 'skills', 'skins'))
@@ -3280,17 +3299,21 @@ def export_fx(ab_root, out_root, manifest, log, selection='sample', keys=None, j
               **{g: dict(sorted(v.items())) for g, v in groups.items()}}
     index = {
         'format': 'fx-index', 'version': INDEX_VERSION, 'set': set_name,
-        'source': {'root': ab_root.name, 'client': client_version(ab_root)},
+        'source': {'root': ab_root.name, 'client': client},
         'units': units, 'projectiles': projectiles, 'skills': skills, 'skins': skins,
         'generic': {**FX_GENERIC, 'keys': sorted(k for k in generic if k in summaries)},
         'prefabs': dict(sorted(summaries.items())),
     }
-    write_atomic(out / 'index.json', json.dumps(index, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
-    write_atomic(out / 'textures.json', json.dumps({'format': 'fx-textures', 'version': FORMAT_VERSION,
-                                                   'textures': dict(sorted(tex_all.items()))}, separators=(',', ':')).encode('utf-8'))
+    index_bytes = json.dumps(index, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    texture_bytes = json.dumps({'format': 'fx-textures', 'version': FORMAT_VERSION,
+                                'textures': dict(sorted(tex_all.items()))}, separators=(',', ':')).encode('utf-8')
+    groups['fx']['index']['sha256'] = hashlib.sha256(index_bytes).hexdigest()
+    groups['fx']['textures']['sha256'] = hashlib.sha256(texture_bytes).hexdigest()
+    write_atomic(out / 'index.json', index_bytes)
+    write_atomic(out / 'textures.json', texture_bytes)
     count = sum(len(v) for v in groups.values())
     write_atomic(fx_manifest, json.dumps({'version': MANIFEST_VERSION, 'format': 'fx-manifest', 'source': 'local-client',
-                                          'client': client_version(ab_root), 'set': set_name, 'count': count,
+                                          'client': client, 'set': set_name, 'count': count,
                                           'groups': groups}, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
     total = 3 + len(entries) + len(meshes) + sum(1 + (1 if v.get('half') else 0) for v in textures.values())
     if not keys:                                              # a full set: drop files an earlier run left behind

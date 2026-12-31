@@ -291,7 +291,7 @@ export function headTilesForUnit(o) {
  * [ASSUMED] the look: the count is data (skill_table `attack@trigger_time` 14 for 隐现's S2; the talent text 「至多3只」), the
  * official HUD art of neither is in the game data.
  */
-export const AMMO_BAR = Object.freeze({ height: 0.85, minCell: 2 });
+export const AMMO_BAR = Object.freeze({ height: 0.85, slideTime: 0.16 });
 export const WOLF_PIPS = Object.freeze({ size: 0.1, min: 5, max: 9, gap: 2, pad: 1.5, dim: 0.25 });
 
 /**
@@ -708,7 +708,8 @@ export class UnitView {
     this.el = null; this.elFill = 0; this.elUntil = 0; this.elDur = 0;   // shown element gauge (sync)
     this._elementGauge = null;    // Built on first elemental injury.
     this._wolfPips = null;        // { root, back[], lit[] } diamonds of the 狼影 row, built on first use
-    this.ammoCuts = [];           // the thin separators between the ammo bar's cells (_updateAmmoCuts)
+    this.ammoRounds = null;
+    this.ammoDisplay = null;
     this._downRing = null;        // { disc, track, arc, text } sprites (text: the shared label, textures.js downLabel), built on first use
     this.alpha = 1; this.fadeIn = this.prep ? 1 : 0;
     this.lunge = 0; this.lungeDir = { x: 1, y: 0 };
@@ -991,7 +992,7 @@ export class UnitView {
         const at = Math.min(d, this.dieT * (this.ctx.animRate?.() || 1));
         if (at > 0) this.actor.update(at);
       } else {
-        if (this.flags & UF.SKILL) this.actor.setSkill(true);
+        if (this.statuses.has('skill')) this.actor.setSkill(true);
         this.actor.setBase(this._baseFromAnim());
         if (deployed != null) { this.actor.deploy(); if (deployed > 0) this.actor.update(deployed); }
         // a stealth-driven form (STEALTH_FORMS): the pose of the clip set in force now, even under a frozen stun
@@ -1503,6 +1504,7 @@ export class UnitView {
   die(instant = false) {
     if (!this.alive) return;
     this._pendingDeployElapsed = null;
+    this.statuses.clear();
     this.alive = false;
     this._modelDirty = true;
     this._dieForm = this._formSpec();
@@ -1812,7 +1814,7 @@ export class UnitView {
     this.screen.top = by - headTiles * s;
     // the boss HUD `hudDx` tiles beside the model, where the official prefab puts it (BOSS_HUD_DX)
     const hx = this.hudDx ? cam.project(modelX + this.hudDx, modelY, modelZ, HUD_P).x : bx;
-    this._updateHud(dt, s, hx, by - headTiles * s, alpha, t);
+    this._updateHud(dt, s, hx, by - headTiles * s, alpha, t, visualDt);
   }
 
   /**
@@ -1841,7 +1843,7 @@ export class UnitView {
     return off;
   }
 
-  _updateHud(dt, s, x, y, alpha, t) {
+  _updateHud(dt, s, x, y, alpha, t, visualDt = dt) {
     const prep = this.prep;
     const showBars = !prep && this.alive && this.info.kind !== 'item';
     const damaged = this.hp < this.maxHp - 0.5;
@@ -1873,32 +1875,33 @@ export class UnitView {
     const shielded = showHp && (this.flags & UF.SHIELD);
     this.shieldBar.visible = !!shielded;
     if (shielded) { this.shieldBar.position.set(x0, cy - bh / 2 - 1); this.shieldBar.width = bw; this.shieldBar.height = Math.max(1.5, bh * 0.35); }
-    // SP — or, while an ammo skill runs, its magazine: yellow cells, one per round, emptying from the right (b.snap `ammo`;
-    // the SP bar's own fraction, ammoLeft / ammoMax, is the same width). Without an `ammo` row the bar is the plain SP bar.
     const ammo = !this.isEnemy ? this.ammo : null;
     const showSp = showBars && !this.isEnemy && (this.spMax > 0 || !!ammo);
-    this.spBg.visible = this.spFill.visible = showSp;
+    this.spBg.visible = showSp;
+    this.spFill.visible = showSp && !ammo;
     const spH = Math.max(4, bh * (ammo ? AMMO_BAR.height : 0.72));
     let ready = false;
     let sy = 0;
     if (showSp) {
       const active = !!(this.flags & UF.SKILL);
-      const k = ammo ? ammo[0] / ammo[1] : clamp(this.sp / this.spMax, 0, 1);
-      ready = !active && k >= 0.999;
-      if (ammo || ready || this._spDisplayMax !== this.spMax || this._spDisplayActive !== active || k === 0) {
+      const recovery = active ? null : this.ctx.displaySp?.(this.id);
+      const k = this.spMax > 0 ? clamp((recovery ?? this.sp) / this.spMax, 0, 1) : 0;
+      ready = !active && !ammo && this.spMax > 0 && this.sp >= this.spMax;
+      if (recovery != null || this._spDisplayMax !== this.spMax || this._spDisplayActive !== active || (!active && k < this._spDisplay)) {
         this._spDisplay = k;
       } else {
-        this._spDisplay += (k - this._spDisplay) * (1 - Math.exp(-Math.max(0, dt) / 0.09));
+        const gap = k - this._spDisplay;
+        this._spDisplay = Math.abs(gap) < 0.0005 ? k : k - gap * Math.exp(-visualDt / 0.055);
       }
       this._spDisplayMax = ammo ? null : this.spMax;
       this._spDisplayActive = active;
       sy = cy + bh / 2 + spH / 2 + 1.5;
       this.spBg.position.set(x0 - .6, sy); this.spBg.width = bw + 1.2; this.spBg.height = spH + 1.2;
       this.spFill.position.set(x0, sy); this.spFill.width = bw * this._spDisplay; this.spFill.height = spH;
-      this.spFill.tint = ammo ? COLORS.ammo : active ? COLORS.spActive : ready ? COLORS.spReady : COLORS.sp;
+      this.spFill.tint = active ? COLORS.spActive : ready ? COLORS.spReady : COLORS.sp;
       this._spY = sy;
     } else this._spDisplayMax = null;
-    this._updateAmmoCuts(showSp && !!ammo, ammo, x0, sy, bw, spH);
+    if (this._updateAmmoRounds(showSp, ammo, x0, sy, bw, spH, visualDt)) this.spFill.visible = false;
     this.spGlow.visible = ready;
     if (ready) {
       const pulse = 0.55 + 0.35 * Math.sin(t * 6);
@@ -1994,22 +1997,34 @@ export class UnitView {
     return text.height + 6;
   }
 
-  /**
-   * The thin dark separators between the ammo bar's cells (see _updateHud): one at every round boundary of the `n`-round
-   * magazine across the bar `x0` … `x0 + bw` at height `y`, `h` tall; none while a cell would be under AMMO_BAR.minCell px
-   * (the fill keeps its exact width). Sprites are built as the magazines need them and hidden when not in use.
-   */
-  _updateAmmoCuts(show, ammo, x0, y, bw, h) {
-    const cuts = this.ammoCuts;
-    const n = show ? ammo[1] : 0;
-    const step = n > 1 ? bw / n : 0;
-    const want = step >= AMMO_BAR.minCell ? n - 1 : 0;
-    while (cuts.length < want) cuts.push(bar(this.P, this.hud, COLORS.hpBack, 0.9));
-    for (let i = 0; i < cuts.length; i++) {
-      const c = cuts[i];
-      c.visible = i < want;
-      if (c.visible) { c.position.set(x0 + (i + 1) * step - 0.5, y); c.width = 1; c.height = h; }
+  /** Each spent round slides out of the left edge as the remaining rounds advance. */
+  _updateAmmoRounds(show, ammo, x0, y, bw, h, dt) {
+    const gfx = this.ammoRounds, prev = this.ammoDisplay;
+    const lastRound = !ammo && prev && (prev.left === 1 || prev.left === 0 && prev.offset > 0);
+    const [left, total] = ammo || (lastRound ? [0, prev.total] : [0, 0]);
+    const offset = prev?.total === total && left <= prev.left
+      ? Math.max(0, prev.offset + prev.left - left - dt / AMMO_BAR.slideTime) : 0;
+    if (!show || (!ammo && !offset)) {
+      if (gfx) gfx.visible = false;
+      this.ammoDisplay = null;
+      return false;
     }
+    const rounds = gfx || (this.ammoRounds = this.hud.addChild(new this.P.Graphics()));
+    rounds.visible = true;
+    rounds.position.set(x0, y - h / 2);
+    if (prev?.left === left && prev.total === total && prev.offset === offset && prev.bw === bw && prev.h === h) return true;
+    this.ammoDisplay = { left, total, offset, bw, h };
+    const step = bw / total;
+    const width = step - Math.min(2, step * 0.24);
+    rounds.clear();
+    for (let i = -Math.ceil(offset); i < left; i++) {
+      const x = (i + offset) * step + (step - width) / 2;
+      const l = Math.max(0, x), r = Math.min(bw, x + width);
+      if (r <= l) continue;
+      rounds.beginFill(COLORS.ammo, i < 0 ? Math.min(1, r / width) : 1)
+        .drawRoundedRect(l, 0, r - l, h, Math.min(h / 2, (r - l) * 0.28)).endFill();
+    }
+    return true;
   }
 
   /**

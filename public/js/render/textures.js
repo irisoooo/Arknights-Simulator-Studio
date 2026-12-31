@@ -45,7 +45,7 @@ const rgba = (r, g, b, a) => `rgba(${r | 0},${g | 0},${b | 0},${a})`;
 export const CELL = 256;
 export const GUTTER = 8;
 const INNER = CELL - GUTTER * 2;
-const ATLAS_W = 2048, ATLAS_H = 2048;
+const ATLAS_W = 2048;
 /** The procedural drawers were authored for a 112 px cell interior. */
 const PROC_UNIT = 112;
 
@@ -608,15 +608,17 @@ export function tileAtlas(art = null) {
   const hit = _atlases.get(key);
   if (hit) return hit;
   const P = PIXI();
-  const canvas = makeCanvas(ATLAS_W, ATLAS_H);
-  const ctx = canvas.getContext('2d');
   const perRow = ATLAS_W / CELL;
   const uv = {};
   let artCount = 0;
   const mats = art?.tiles?.materials && typeof art.tiles.materials === 'object' ? art.tiles.materials : null;
   const surfaces = art?.images?.D ? resolveUvTable(art.tiles) : null;
   const custom = surfaces ? Object.keys(LEVEL_SURFACES).filter((id) => art.images[surfaces[id]?.src]) : [];
-  [...MATERIALS, ...custom.map((id) => `custom:${id}`)].forEach((name, i) => {
+  const names = [...MATERIALS, ...custom.map((id) => `custom:${id}`)];
+  const height = 2 ** Math.ceil(Math.log2(Math.ceil(names.length / perRow) * CELL));
+  const canvas = makeCanvas(ATLAS_W, height);
+  const ctx = canvas.getContext('2d');
+  names.forEach((name, i) => {
     const cx = (i % perRow) * CELL, cy = Math.floor(i / perRow) * CELL;
     const x = cx + GUTTER, y = cy + GUTTER;
     ctx.save();
@@ -649,7 +651,7 @@ export function tileAtlas(art = null) {
     ctx.drawImage(canvas, x, cy, 1, CELL, cx, cy, GUTTER, CELL);
     ctx.drawImage(canvas, x + INNER - 1, cy, 1, CELL, x + INNER, cy, GUTTER, CELL);
     const e = 0.5; // half-texel inset
-    uv[name] = [(x + e) / ATLAS_W, (y + e) / ATLAS_H, (x + INNER - e) / ATLAS_W, (y + INNER - e) / ATLAS_H];
+    uv[name] = [(x + e) / ATLAS_W, (y + e) / height, (x + INNER - e) / ATLAS_W, (y + INNER - e) / height];
   });
   const base = P.BaseTexture.from(canvas, { mipmap: P.MIPMAP_MODES.ON, scaleMode: P.SCALE_MODES.LINEAR, anisotropicLevel: 8 });
   const atlas = { texture: new P.Texture(base), uv, canvas, art: artCount > 0, artCount, key };

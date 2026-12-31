@@ -29,6 +29,8 @@ export const MAX_EFFECTS = Object.freeze({ lite: 90, full: 220 });
 export const MAX_PARTICLES = Object.freeze({ lite: 2500, full: 6000 });
 /** Battle seconds a pending one-shot may start late (its prefab still loading) before it is dropped. */
 export const LATE_START = 0.6;
+const COLD_CAST_TIMEOUT = 3;
+const COLD_CAST_MIN_SCREEN = 0.18;
 /** Finished instances kept per prefab for reuse (at most; `_preloadCnt` sets the share of each). */
 export const POOL_MAX = 12;
 /** Battle seconds a one-shot without an authored duration (it loops) may play before it is stopped. */
@@ -133,6 +135,7 @@ export class OfficialFx {
     this.needDepth = false;
     this.particles = 0;
     this.dropped = 0;
+    this.trace = null;
     this.hfSig = null;
     this.paused = false;
     this.vpB = mat4(); this.vpU = mat4();
@@ -148,6 +151,24 @@ export class OfficialFx {
     };
     this.ground = mk('ground');
     this.over = mk('over');
+  }
+
+  /** Observe real renderer outcomes without conflating asset lookup and drawing. */
+  setTrace(listener) {
+    const seen = new WeakMap();
+    this.trace = typeof listener !== 'function' ? null : (stage, effect, reason, owner) => {
+      if (typeof effect !== 'string') {
+        const handle = effect.handle || effect;
+        let stages = seen.get(handle);
+        if (!stages) seen.set(handle, stages = new Set());
+        const status = reason ? `${stage}:${reason}` : stage;
+        if (stages.has(status)) return;
+        stages.add(status);
+        owner = effect.owner;
+        effect = effect.def.key;
+      }
+      try { listener({ time: this.time, stage, key: effect, reason, unit: owner?.id ?? null }); } catch { /* diagnostics only */ }
+    };
   }
 
   /** Load the file list; resolves to `available`. */
@@ -179,27 +200,55 @@ export class OfficialFx {
   spawn(key, place, opts = {}) {
     if (!this.active || !key) return null;
     const k = String(key).toLowerCase();
-    if (!this.lib.has(k)) return null;
+    if (!this.lib.has(k)) { this.trace?.('skipped', k, 'unregistered', opts.owner); return null; }
     const lim = MAX_EFFECTS[this.tier] || 200;
     const important = !!opts.loop || !!opts.important;
     // [ASSUMED] Author loops never bypass tier budgets; pending plugin loads also count toward 128 instances.
     if (k.startsWith('plugin:') && (this.effects.length + this.pending.length >= Math.min(128, lim) || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) { this.dropped++; return null; }
-    if (!important && (this.effects.length >= lim || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) { this.dropped++; return null; }
-    const handle = new FxHandle(this, k, place, opts);
+    if (!important && (this.effects.length >= lim || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) {
+      this.dropped++;
+      this.trace?.('skipped', k, 'budget', opts.owner);
+      return null;
+    }
+    const retainCast = opts.retainCast ?? !opts.loop;
+    const handle = new FxHandle(this, k, place, { ...opts, retainCast });
     const def = this.lib.def(k);
-    if (def) handle._start(def);
+    if (def && this.lib.texturesReady(def, this.lite)) handle._start(def);
     else if (def === null && this.lib.defs.has(k)) return null; // known absent
     else {
       handle.t0 = this.time;
+      if (retainCast && !important && this.pending.length >= lim) {
+        this.dropped++;
+        this.trace?.('skipped', k, 'budget', opts.owner);
+        return null;
+      }
       this.pending.push(handle);
-      this.lib.load(k).then((d) => {
+      this.trace?.('pending', k, null, opts.owner);
+      const finishLoad = (d) => {
         const i = this.pending.indexOf(handle);
         if (i < 0) return;
         this.pending.splice(i, 1);
-        if (!d || handle.cancelled || !this.active) return;
-        if (!important && this.time - handle.t0 > LATE_START) return;
-        handle._start(d);
-      }, () => {});
+        const late = !important && this.time - handle.t0 > (retainCast ? COLD_CAST_TIMEOUT : LATE_START);
+        if (!d || handle.cancelled || !this.active || opts.owner?.destroyed || late) {
+          handle.done = true;
+          const reason = handle.cancelled || !this.active || opts.owner?.destroyed ? 'cancelled' : !d ? 'prefab' : 'late';
+          this.trace?.('skipped', k, reason, opts.owner);
+          return;
+        }
+        handle._start(d, true);
+      };
+      const half = this.lite;
+      this.lib.load(k).then(async loaded => {
+        if (!loaded || handle.cancelled) return null;
+        const alt = opts.selectVariant?.(loaded);
+        if (alt === '') return null;
+        if (alt && alt !== k) {
+          const selected = await this.lib.load(alt);
+          if (selected) { loaded = selected; handle.key = alt; }
+        }
+        await Promise.all(loaded.textures.map(key => this.lib.loadTexture(key, half)));
+        return loaded;
+      }).then(finishLoad, () => finishLoad(null));
     }
     return handle;
   }
@@ -212,6 +261,7 @@ export class OfficialFx {
       if (i >= 0) this.effects.splice(i, 1)[0].kill();
     }
     this.effects.push(fx);
+    this.trace?.('started', fx);
   }
 
   /** Advance every effect by dt battle seconds. */
@@ -221,7 +271,7 @@ export class OfficialFx {
     this.frameNo++;
     let w = 0, parts = 0;
     for (const fx of this.effects) {
-      if (d > 0) fx.update(d);
+      if (d > 0 || (!fx.started && fx.ctime >= 0)) fx.update(d);
       if (fx.done) { if (fx.handle) { fx.handle.effect = null; fx.handle.done = true; } this._recycle(fx); continue; }
       for (const s of fx.sys) if (s) parts += s.count;
       this.effects[w++] = fx;
@@ -354,7 +404,7 @@ export class OfficialFx {
         const r = e.effect.build(e, basis, fd, frameNo);
         if (!r || !r.count) continue;
         e.kind = r.kind; e.first = r.first; e.count = r.count;
-        if (prev && prev.mat === e.mat && prev.kind === e.kind && !prev.ov && !e.ov && prev.meshKey === e.meshKey && prev.submesh === e.submesh
+        if (prev && (prev.effect === e.effect || (!this.trace && e.effect.handle?.drawn)) && prev.mat === e.mat && prev.kind === e.kind && !prev.ov && !e.ov && prev.meshKey === e.meshKey && prev.submesh === e.submesh
           && prev.first + prev.count === e.first) { prev.count += e.count; continue; }
         list[w++] = e;
         prev = e;
@@ -382,7 +432,7 @@ export class OfficialFx {
       if (this.prepared !== this.frameNo) this._prepare(renderer);
       const items = this.items[pass];
       if (this.needDepth && this.depthDone !== this.frameNo) { this.glr.depthPrepass(this.vpB); this.depthDone = this.frameNo; }
-      if (items.length) this.glr.draw(items, { vp: this.vpU, cam: this.camU, time: this.time, half: this.lite, pass: this.frameNo * 2 + (pass === 'over' ? 1 : 0) });
+      if (items.length) this.glr.draw(items, { vp: this.vpU, cam: this.camU, time: this.time, half: this.lite, trace: this.trace, pass: this.frameNo * 2 + (pass === 'over' ? 1 : 0) });
     } catch (err) {
       if (!this._warned) { this._warned = true; console.error('[fx] render failed', err); }
     } finally {
@@ -410,6 +460,7 @@ export class OfficialFx {
   }
 
   destroy() {
+    this.tier = 'off';
     this.clear();
     try { this.glr?.destroy(); } catch { /* the context may be gone */ }
     this.glr = null;
@@ -431,7 +482,7 @@ export class FxHandle {
     this.t0 = 0;
   }
 
-  _start(def) {
+  _start(def, cold = false) {
     const s = this.sys;
     const seed = this.opts.seed ?? ((s.seed = (s.seed * 1103515245 + 12345) >>> 0) || 1);
     const fx = s._take(def, seed) || new Effect(def, { lite: s.lite, lib: s.lib, seed });
@@ -446,29 +497,46 @@ export class FxHandle {
       fx.ttl = def.isLoop ? LOOP_TTL : Number.isFinite(d) && d > 0 ? Math.min(ONE_SHOT_TTL * 2, d + def.delayToPlay + 0.5) : ONE_SHOT_TTL;
     }
     fx.data = this.opts.data ?? null;
+    this.opts.initialize?.(fx);
     if (this.opts.onFinish) fx.onFinish = this.opts.onFinish;
     // a chained effect of the prefab itself (OnPlayEmitter) starts with the same placement and owner; a looping one
     // stops with it (OnFinishEmitter's start where it finished)
     this.children = [];
-    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner };
+    const own = { track: this.opts.track, initialize: this.opts.initialize, data: this.opts.data, loop: this.opts.loop,
+      retainCast: this.opts.retainCast, important: this.opts.important, owner: this.opts.owner };
     for (const e of def.onPlay) for (const k of e.keys) if (k !== def.key) { const c = s.spawn(k, this.placeArgs, own); if (c) this.children.push(c); }
     const prev = fx.onFinish;
     fx.onFinish = (f) => {
       prev?.(f);
       this._stopChildren();
-      for (const k of def.onFinish) if (k !== def.key) s.spawn(k, { pos: f.anchor.slice(), yaw: f.yaw, mirror: f.mirror, groundZ: f.groundZ }, { track: this.opts.track, owner: this.opts.owner });
+      for (const k of def.onFinish) if (k !== def.key) s.spawn(k, { pos: f.anchor.slice(), yaw: f.yaw, mirror: f.mirror, groundZ: f.groundZ }, { track: this.opts.track, initialize: this.opts.initialize, retainCast: this.opts.retainCast, owner: this.opts.owner });
     };
     this.effect = fx;
     // started late (a cast whose wind-up began past the clip's start): advanced to where it would be
-    if (this.opts.skip > 0) fx.update(Math.min(1, this.opts.skip));
-    if (this.stopped) fx.stop(this.stopped);
+    if (this.opts.skip > 0 && !(cold && this.opts.retainCast)) fx.update(Math.min(1, this.opts.skip));
+    if (this.stopped) {
+      // A cast that ended during loading still gets a brief visible start. Held effects cancel immediately.
+      if (cold && this.opts.retainCast) {
+        if (def.loops) fx.ttl = Math.min(fx.ttl, fx.delay + COLD_CAST_MIN_SCREEN);
+      } else fx.stop(this.stopped);
+    }
     s._add(fx);
     return fx;
   }
 
   place(o) { Object.assign(this.placeArgs, o); this.effect?.place(o); return this; }
 
-  stop(o = {}) { this.stopped = o; this.cancelled = !this.effect; this.effect?.stop(o); this._stopChildren(); }
+  stop(o = {}) {
+    this.stopped = o;
+    this.cancelled ||= !this.effect && (!this.opts.retainCast || !!o.hit);
+    const fx = this.effect;
+    if (fx && this.opts.retainCast && !o.hit && !fx.started) {
+      if (fx.def.loops) fx.ttl = Math.min(fx.ttl, fx.delay + COLD_CAST_MIN_SCREEN);
+      return;
+    }
+    fx?.stop(o);
+    this._stopChildren();
+  }
 
   kill() { this.cancelled = true; this.effect?.kill(); for (const c of this.children || []) c.kill(); }
 

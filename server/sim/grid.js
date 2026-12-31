@@ -80,6 +80,7 @@ export const DEFAULT_LEGEND = Object.freeze({
   b: { height: 'LOW', build: 'ALL', pass: 'FLY', key: 'tile_fence_bound' },
   a: { height: 'HIGH', build: 'NONE', pass: 'FLY', key: 'tile_achand' },
   A: { height: 'HIGH', build: 'NONE', pass: 'FLY', key: 'tile_achand' },
+  F: { height: 'LOW', build: 'NONE', pass: 'FLY', key: 'tile_flystart', special: 'start' },
   S: { height: 'LOW', build: 'NONE', pass: 'ALL', key: 'tile_start', special: 'start' },
   E: { height: 'LOW', build: 'NONE', pass: 'ALL', key: 'tile_end', special: 'end' },
   I: { height: 'LOW', build: 'NONE', pass: 'ALL', key: 'tile_telin', special: 'telin' },
@@ -100,7 +101,7 @@ export const DEFAULT_LEGEND = Object.freeze({
 export const DEPLOY_REFUSED_TILES = Object.freeze(new Set(['tile_deepsea']));
 
 const TERRAIN_BY_KEY = { tile_mire: 'mire', tile_smog: 'smog', tile_deepsea: 'deepsea', tile_infection: 'infection', tile_deepwater: 'deepsea' };
-const SPECIAL_BY_KEY = { tile_start: 'start', tile_end: 'end', tile_telin: 'telin', tile_telout: 'telout' };
+const SPECIAL_BY_KEY = { tile_flystart: 'start', tile_start: 'start', tile_end: 'end', tile_telin: 'telin', tile_telout: 'telout' };
 
 function normPass(v) {
   if (v === true) return 'ALL';

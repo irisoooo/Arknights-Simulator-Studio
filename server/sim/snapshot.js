@@ -18,11 +18,10 @@
 // ally's = 隐匿 / 迷彩 whatever it blocks.
 
 import { UF, ANIM } from '../../shared/constants.js';
-import { DIE_ANIM_TIME, ATTACK_ANIM_TIME, DEPLOY_ANIM_TIME } from './constants.js';
+import { DIE_ANIM_TIME, ATTACK_ANIM_TIME, DEPLOY_ANIM_TIME, COLS } from './constants.js';
 import { enemyStealthed } from './targeting.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
-const r1 = (v) => Math.round(v * 10) / 10;
 
 /** Static per-unit info sent on spawn / in m.field. */
 export function unitInfo(u) {
@@ -47,7 +46,7 @@ export function unitInfo(u) {
     y: r2(u.y),
     facing: u.facing ?? 1,
     dir: u.dir ?? 'RIGHT',
-    maxHp: Math.max(1, Math.round(u.s.maxHp)),
+    maxHp: Math.max(1, Math.round(u.s?.maxHp ?? d.stats?.maxHp ?? 1)),
     motion: u.motion === 'FLY' ? 'FLY' : undefined,
     boss: u.isBoss ? true : undefined,
     // the unit's current model form (an enemy's content/enemies/helpers.js setForm, a 傀儡师's 替身 — render/units.js FORMS): a
@@ -133,7 +132,7 @@ export function unitTuple(u, t) {
   const cd = u.alive ? u.countdown : null;
   const left = cd ? Math.max(0, Math.min(1, (cd.until - t) / Math.max(1e-9, cd.until - cd.from))) : 1;
   const hp = u.alive ? Math.min(Math.max(1, Math.ceil(cd ? maxHp * left : u.hp)), maxHp) : 0;
-  return [u.id, r2(u.x), r2(u.y), hp, maxHp, r1(sp), spMax, flagsOf(u), animOf(u, t)];
+  return [u.id, r2(u.x), r2(u.y), hp, maxHp, r2(sp), spMax, flagsOf(u), animOf(u, t)];
 }
 
 /**
@@ -225,4 +224,38 @@ export function snapshotUnits(units, t) {
     else if (!u.alive && t - u.deathAt < DIE_ANIM_TIME && u.deathAt > -Infinity) out.push(unitTuple(u, t));
   }
   return out;
+}
+
+const SNOW_EFFECTS = ['sbell2_ground_01', 'sbell2_ground_02', 'sbell2_ground_03'];
+
+export function appendFieldEffects(snap, units, battle) {
+  const snow = new Map();
+  const effects = [];
+  for (const u of units) {
+    if (u.def?.charId === 'char_1046_sbell2' && u.alive && u.deployed) {
+      for (const [tile, layers] of u.mem.snow || []) {
+        if (layers > (snow.get(tile) || 0)) snow.set(tile, layers);
+      }
+    }
+    if (u.defId === 'token_10058_sbell2_icetgt' && u.alive && u.deployed) {
+      effects.push([`ice:${u.id}`, 'sbell2_tile_frozen', u.tileC, u.tileR]);
+    }
+    if (u.def?.charId === 'char_1039_thorn2') {
+      if (u.alive && u.deployed && !u.hidden && battle.alliesInGrid(u).some((ally) => ally !== u && ally.kind === 'op')) {
+        effects.push([`mind:${u.id}`, 'thorn2_weapon_buff_05', u.x, u.y, null, u.id]);
+      }
+      for (const zone of u.mem.zones || []) {
+        if (!zone.type && zone.t < zone.dur) {
+          const bb = u.def.skill?.bb ?? {};
+          const scale = ((bb.projectile_range ?? 1.1) + (bb.value ?? 0) * zone.t) / 1.1;
+          effects.push([zone.key, 'thorn2_skill_02_token', zone.x, zone.y, 'thorn2_token_start']);
+          effects.push([zone.key + ':range', 'thorn2_skill_02_range', zone.x, zone.y, null, null, scale]);
+        }
+      }
+    }
+  }
+  for (const [tile, layers] of snow) {
+    effects.push([`snow:${tile}`, SNOW_EFFECTS[Math.min(layers, SNOW_EFFECTS.length) - 1], tile % COLS, Math.floor(tile / COLS)]);
+  }
+  if (effects.length) snap.fieldEffects = effects;
 }
